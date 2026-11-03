@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -c 'import json, sys\ntry:\n    d = json.loads(sys.stdin.read() or \"{}\")\nexcept ValueError:\n    sys.exit(0)\nc = str((d.get(\"tool_input\") or {}).get(\"command\") or \"\")\nif d.get(\"tool_name\") == \"Bash\" and chr(92) * 2 in c:\n    sys.stderr.write(\"Blocked by the windows-shell-dev guard: this Bash command holds a doubled backslash. On Windows the Bash tool turns every doubled backslash into one before bash runs, even inside single quotes and quoted heredocs, so a script or patch written into the command changes silently (a Python newline escape becomes a real line break, a Windows path stops matching). Write the script or patch to a file with the Write tool and run the file, or change the file with Edit. In a plain command, write a single backslash where one is meant.\")\n    sys.exit(2)'"
+          },
+          {
+            "type": "command",
+            "command": "python -c 'import json, sys\ntry:\n    d = json.loads(sys.stdin.read() or \"{}\")\nexcept ValueError:\n    sys.exit(0)\nc = str((d.get(\"tool_input\") or {}).get(\"command\") or \"\")\nif d.get(\"tool_name\") == \"Bash\" and \"windows-shell-guard-check\" in c:\n    sys.stderr.write(\"The windows-shell plugin hooks are active in this session. This was the self-check: nothing ran.\")\n    sys.exit(2)'"
+          }
+        ]
+      }
+    ]
+  }
+}

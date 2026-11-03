@@ -1,0 +1,14 @@
+{
+  "name": "windows-shell",
+  "description": "The windows-shell plugin: large Windows batch/cmd scripts and the PowerShell inside them.",
+  "owner": {
+    "name": "C1nderC0ated",
+    "url": "https://github.com/C1nderC0ated"
+  },
+  "plugins": [
+    {
+      "name": "windows-shell",
+      "source": "./"
+    }
+  ]
+}
