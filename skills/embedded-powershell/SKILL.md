@@ -1,11 +1,11 @@
 ---
 name: embedded-powershell
-description: "PowerShell embedded in Windows batch/cmd scripts - powershell -Command one-liners, worker scripts a .bat starts, values handed over in environment variables, Windows PowerShell 5.1 compatibility (no PowerShell 7 syntax), quoting through cmd, native-tool stderr, JSON arrays in 5.1, alias and parse traps, what Add-Type (compiled C#) costs at startup, a background PowerShell that animates a logo or spinner while the batch waits at a prompt, and validating one-liners with the real parser. Use whenever you write, fix or review PowerShell that lives inside a .cmd or .bat file or a worker script one starts, or add an animation to a batch screen."
+description: "PowerShell embedded in Windows batch/cmd scripts - powershell -Command one-liners, worker scripts a .bat starts, values handed over in environment variables, Windows PowerShell 5.1 compatibility (no PowerShell 7 syntax), quoting through cmd, native-tool stderr, JSON arrays in 5.1, alias and parse traps, what Add-Type (compiled C#) costs at startup, a background PowerShell that animates a logo or spinner while the batch waits at a prompt, and validating one-liners with the real parser. Use whenever you write, fix or review PowerShell that lives inside a .cmd or .bat file or a worker script one starts, write a standalone .ps1 or .psm1 helper (the alias and 5.1 traps are the same there), or add an animation to a batch screen."
 ---
 
 # Embedded PowerShell in Windows batch scripts
 
-Part of the windows-shell plugin. Before you edit a .cmd, a .bat or a worker script from here, load the `windows-shell-dev` skill (listed as `windows-shell:windows-shell-dev`) as well: its byte rules (every file keeps the line endings, BOM and encoding it has - a .cmd or .bat is CRLF without a BOM, and a worker `.ps1` that holds non-ASCII text needs its BOM, pitfall 46; edit through `crlf_edit.py`; `analyze_batch.py` after every edit to a .cmd or .bat) and its wrap-up list apply to every change. The scripts named here live in that core skill, and the commands below call them at `${CLAUDE_PLUGIN_ROOT}/skills/windows-shell-dev/scripts/` (filled in when the skill is loaded; opened as a plain file, they are in `../windows-shell-dev/scripts/` next to this skill's folder).
+Part of the windows-shell plugin. Before you edit a .cmd, a .bat or a worker script from here, load the `windows-shell-dev` skill (listed as `windows-shell:windows-shell-dev`) as well: its byte rules (every file keeps the line endings, BOM and encoding it has - a .cmd or .bat is CRLF without a BOM, and a worker `.ps1` that holds non-ASCII text needs its BOM, pitfall 46; edit through `crlf_edit.py`; `analyze_batch.py` after every edit to a .cmd or .bat) and its wrap-up list apply to every change. The scripts named here live in that core skill, and the commands below call them at `${CLAUDE_PLUGIN_ROOT}/skills/windows-shell-dev/scripts/` (filled in when the skill is loaded; opened as a plain file, they are in `../windows-shell-dev/scripts/` next to this skill's folder). A standalone `.ps1` or `.psm1` that no batch file starts needs only this page and the pitfalls it cites: keep its encoding (a BOM when it holds non-ASCII text, pitfall 46) and run `extract_ps.py` on it.
 
 Pitfalls cited by number are in the `batch-pitfalls` skill. Its [Embedded PowerShell topic file](../batch-pitfalls/references/embedded-powershell.md) holds the catalog's PowerShell traps, including ones this page does not cite: a `.ps1` without a BOM read as ANSI (pitfall 46), a hidden child that prompts and hangs the parent (pitfall 45), `Add-Type` from a temp path outside the ANSI code page (pitfall 88), `[` and `]` in an `Out-File -FilePath` path (pitfall 87). Three more involve PowerShell but sit with their topic: a PowerShell started while a classic console is at code page 65001 switches the window to a raster font (pitfall 80), Controlled Folder Access stops a worker's writes but not necessarily cmd's (pitfall 90), and a CIM cmdlet's empty answer can mean its service is down (pitfall 20). Read the topic file's Contents before you write or debug a worker.
 
@@ -18,12 +18,20 @@ calls. Those one-liners live inside cmd quoting, so they break easily and hide i
 sight. Validate in two passes:
 
 ```bash
-python "${CLAUDE_PLUGIN_ROOT}/skills/windows-shell-dev/scripts/extract_ps.py" script.cmd --show    # fast static lint: balance, alias-named helpers, 5.1 index trap, 7-only syntax
+python "${CLAUDE_PLUGIN_ROOT}/skills/windows-shell-dev/scripts/extract_ps.py" script.cmd --show    # fast static lint: bracket and quote balance (one-liners only), alias-named helpers, the 5.1 index trap, code 5.1 rejects or lacks (ps-not-in-51) and code it runs differently (ps-51-differs); a .ps1/.psm1 is read whole
 ```
 
 **On Windows** (the normal case) nothing needs installing: Windows PowerShell 5.1,
-`powershell.exe`, is built in and runs the validator. `-ExecutionPolicy Bypass` applies to
-this one process only; without it a default Windows refuses to run a `.ps1`.
+`powershell.exe`, is built in and runs the validator. Without `-ExecutionPolicy Bypass` a
+default Windows client (Restricted) refuses to run a `.ps1`, while Windows Server's default
+(RemoteSigned) runs a local one, and a Group Policy execution policy overrides the switch
+(Microsoft Learn, about_Execution_Policies). The switch sets the policy for this PowerShell
+process and for every PowerShell started below it, through cmd too, since they inherit
+`$env:PSExecutionPolicyPreference` (measured on 5.1.26100): a batch the harness starts runs its
+own `powershell -File` under Bypass as well, so a missing `-ExecutionPolicy Bypass` there does
+not show in the test. A `-Command` one-liner is not a script file, so the policy does not stop
+it, and in-box modules such as Microsoft.PowerShell.Archive still load (measured under
+`-ExecutionPolicy Restricted`).
 
 ```bash
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_PLUGIN_ROOT}/skills/windows-shell-dev/scripts/Validate-Embedded.ps1" -CmdFile script.cmd -Harness tests/Run-Tests.ps1 -RunHarness
@@ -34,22 +42,37 @@ Exit codes: 0 valid, 1 a snippet or the harness is bad, 2 a named file does not 
 `-Command` body is not written in double quotes) - it is not a pass. Inside a snippet `\"` is
 read as a quote, the way `powershell.exe` reads its command line. When its output goes to a
 pipe (Git Bash, an agent's shell tool) the script writes UTF-8, so the parser's localized
-messages stay readable; the console encoding is restored on exit.
+messages stay readable, and a `finally` gives the console its encoding back on every exit, after
+an error too. `-RunHarness` runs the harness in the validator's own process: it inherits
+`$ErrorActionPreference = 'Stop'` unless it sets its own, and its result is read from
+`$LASTEXITCODE`, so end it with `exit 0` or `exit 1`. One that just ended was reported as failed
+with an empty code, and one whose last native command exited 0 passed although a check of its own
+had failed (measured on 5.1.26100).
 
-**On Linux** (a sandbox with no `pwsh`) install the Linux build first. The script refuses on
-Windows and macOS (it installs a Linux binary into `/opt/pwsh`):
+**On Linux** (a sandbox with no `pwsh`) install PowerShell 7 first: `setup_pwsh.sh` puts its
+Linux build (7.4.6 unless you name a version) into `/opt/pwsh`. When a `pwsh` is already on PATH,
+on any system, the script installs nothing, prints that `pwsh` and exits 0: run that one in place
+of `/opt/pwsh/pwsh` below. Only without one does it refuse Windows and macOS; on Windows run
+`powershell.exe` as above even when `pwsh` is installed.
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/skills/windows-shell-dev/scripts/setup_pwsh.sh"    # Linux only; idempotent; installs to /opt/pwsh
+bash "${CLAUDE_PLUGIN_ROOT}/skills/windows-shell-dev/scripts/setup_pwsh.sh"    # for Linux; idempotent; installs to /opt/pwsh unless a pwsh is on PATH
 /opt/pwsh/pwsh -NoProfile -File "${CLAUDE_PLUGIN_ROOT}/skills/windows-shell-dev/scripts/Validate-Embedded.ps1" -CmdFile script.cmd -Harness tests/Run-Tests.ps1 -RunHarness
 ```
 
-Only PowerShell's own parser proves a one-liner valid; the second pass is the real check. Write
-the one-liners for Windows PowerShell 5.1, the `powershell.exe` a batch starts: the ternary
-`? :`, `??` and `&&`/`||` between commands are parse errors there (measured on 5.1.26100), and
-`Join-String` (new in 6.2) does not exist, which shows only when the line runs. A check under
-`pwsh` 7 passes all four; `extract_ps.py` reports them as `ps-not-in-51` (pitfall 110) without
-running any PowerShell, so a Linux sandbox catches them too.
+Only the 5.1 parser proves that a one-liner parses where the batch runs it: `powershell.exe`,
+which runs `Validate-Embedded.ps1` on Windows. Write the one-liners for Windows PowerShell 5.1,
+the `powershell.exe` a batch starts: the ternary `? :`, `??`, `??=` and `&&`/`||` between
+commands are parse errors there, and so are the 7.1 null-conditionals `${a}?.x` and `${a}?[i]`
+(measured on 5.1.26100). Under `pwsh` 7 the same parse accepts them all, and a harness that
+passes there says nothing about 5.1. No parse at all proves that a command, a parameter or a .NET
+overload exists or behaves the same in 5.1: `Join-String`, `Remove-Alias`, `-Parallel`,
+`-AsByteStream`, `ConvertFrom-Json -AsHashtable` and `Join-Path a b c` fail only when the line
+runs, and a `` `u{...} `` escape or `.Split('::')` runs but does something else. `extract_ps.py`
+reads the code without running any PowerShell, so a Linux sandbox catches these too: it reports
+what 5.1 rejects or lacks as `ps-not-in-51` (pitfall 110) and what 5.1 runs differently as
+`ps-51-differs`. The full list of what differs between 5.1 and 7, and which of it `extract_ps.py`
+checks, is in [references/ps51-vs-ps7.md](references/ps51-vs-ps7.md).
 
 Eight conventions that prevent whole bug classes:
 
@@ -91,14 +114,23 @@ Eight conventions that prevent whole bug classes:
   `for /f "delims=" %%L in ('findstr /b /c:"::QR~" "%%SELF%%"') do (...)`, each line taken
   with delayed expansion off (`set "_l=%%L"`) and written with `echo(!_l:~5!` after switching it
   on, so `! % ^ & ( )` reach the file untouched. That is safe only while the script holds no
-  double quote (one would end the `set` quoting), so the build asserts it; the child `findstr`
-  names the path variable, so the tool's own path is not re-parsed (pitfall 53). Run it with
-  `-File`, redirect its output to a file, and show that file's first lines when it fails.
+  double quote (one would end the `set` quoting), so the build asserts it, and while it stays
+  pure ASCII (`echo` writes no BOM, and 5.1 reads a `.ps1` without one in the ANSI code page,
+  pitfall 46); the child `findstr` names the path variable, so the tool's own path is not
+  re-parsed (pitfall 53). Run it with `powershell -NoProfile -ExecutionPolicy Bypass -File` (a
+  default Windows client refuses a `.ps1` otherwise), redirect its output to a file, and show that
+  file's first lines when it fails.
 - **Name helpers so no alias can take the call.** PowerShell runs an alias before a function of
-  the same name, and 5.1 has 153 of them: an animator's `function RI` (read the round number) was
-  Remove-Item, and deleted the file it meant to read on every call. Prefix helper names (`AnRead`)
-  and let `extract_ps.py` report any `ps-alias-function` (pitfall 74). It also reports the 5.1
-  parse trap `$sb.Append($a[$y, $x])` as `ps-index-in-call` (pitfall 76).
+  the same name. 5.1 starts with 151 aliases and modules add more as they load: `cfs` and `fhx`
+  with the first Microsoft.PowerShell.Utility cmdlet, which `Get-Alias` itself is, so
+  `(Get-Alias).Count` shows 153; `gtz` once the first `Test-Path` loads
+  Microsoft.PowerShell.Management; `gcim` with CimCmdlets (measured on 5.1.26100). An animator's
+  `function RI` (read the round number) was Remove-Item and deleted the file it meant to read on
+  every call; a helper that read a game's mod files with `function rd($p)` deleted them all, past
+  the Recycle Bin. Prefix helper names (`AnRead`) or give them a Verb-Noun name no alias uses, and
+  let `extract_ps.py` report any `ps-alias-function` (pitfall 74), in a one-liner or a whole
+  `.ps1`; it also reports the 5.1 parse trap `$sb.Append($a[$y, $x])` as `ps-index-in-call`
+  (pitfall 76). The plugin's alias hook refuses such a definition before it is written.
 
 **Drawing while a prompt waits** - an animated logo, a spinner beside a `set /p` - is another
 process's job, and a dangerous one for the menu: it must never move the cursor, read input or

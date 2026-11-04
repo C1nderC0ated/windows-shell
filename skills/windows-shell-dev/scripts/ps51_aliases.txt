@@ -1,0 +1,355 @@
+# Aliases of Windows PowerShell 5.1: name, the command it runs, and the module that adds it.
+# A function named like one never runs where the alias exists, because an alias wins. A line
+# without a module is there from the start; the others appear once their module loads, which its
+# first cmdlet does (Microsoft.PowerShell.Utility and .Management load with almost any script; the
+# Get-Alias that measured this table loads Utility itself). Measured with Get-Alias and Test-Path
+# Alias: in powershell -NoProfile, 5.1.26100 on Windows 11 24H2, after importing every module under
+# $PSHOME\Modules and PowerShellGet; % and ? are left out. Read by extract_ps.py and the plugin's
+# alias hook.
+ac Add-Content
+asnp Add-PSSnapin
+cat Get-Content
+cd Set-Location
+cfs ConvertFrom-String Microsoft.PowerShell.Utility
+chdir Set-Location
+clc Clear-Content
+clear Clear-Host
+clhy Clear-History
+cli Clear-Item
+clp Clear-ItemProperty
+cls Clear-Host
+clv Clear-Variable
+cnsn Connect-PSSession
+compare Compare-Object
+copy Copy-Item
+cp Copy-Item
+cpi Copy-Item
+cpp Copy-ItemProperty
+curl Invoke-WebRequest
+cvpa Convert-Path
+dbp Disable-PSBreakpoint
+del Remove-Item
+diff Compare-Object
+dir Get-ChildItem
+dnsn Disconnect-PSSession
+ebp Enable-PSBreakpoint
+echo Write-Output
+epal Export-Alias
+epcsv Export-Csv
+epsn Export-PSSession
+erase Remove-Item
+etsn Enter-PSSession
+exsn Exit-PSSession
+fc Format-Custom
+fhx Format-Hex Microsoft.PowerShell.Utility
+fl Format-List
+foreach ForEach-Object
+ft Format-Table
+fw Format-Wide
+gal Get-Alias
+gbp Get-PSBreakpoint
+gc Get-Content
+gci Get-ChildItem
+gcm Get-Command
+gcs Get-PSCallStack
+gdr Get-PSDrive
+ghy Get-History
+gi Get-Item
+gjb Get-Job
+gl Get-Location
+gm Get-Member
+gmo Get-Module
+gp Get-ItemProperty
+gps Get-Process
+gpv Get-ItemPropertyValue
+group Group-Object
+gsn Get-PSSession
+gsnp Get-PSSnapin
+gsv Get-Service
+gu Get-Unique
+gv Get-Variable
+gwmi Get-WmiObject
+h Get-History
+history Get-History
+icm Invoke-Command
+iex Invoke-Expression
+ihy Invoke-History
+ii Invoke-Item
+ipal Import-Alias
+ipcsv Import-Csv
+ipmo Import-Module
+ipsn Import-PSSession
+irm Invoke-RestMethod
+ise powershell_ise.exe
+iwmi Invoke-WmiMethod
+iwr Invoke-WebRequest
+kill Stop-Process
+lp Out-Printer
+ls Get-ChildItem
+man help
+md mkdir
+measure Measure-Object
+mi Move-Item
+mount New-PSDrive
+move Move-Item
+mp Move-ItemProperty
+mv Move-Item
+nal New-Alias
+ndr New-PSDrive
+ni New-Item
+nmo New-Module
+npssc New-PSSessionConfigurationFile
+nsn New-PSSession
+nv New-Variable
+ogv Out-GridView
+oh Out-Host
+popd Pop-Location
+ps Get-Process
+pushd Push-Location
+pwd Get-Location
+r Invoke-History
+rbp Remove-PSBreakpoint
+rcjb Receive-Job
+rcsn Receive-PSSession
+rd Remove-Item
+rdr Remove-PSDrive
+ren Rename-Item
+ri Remove-Item
+rjb Remove-Job
+rm Remove-Item
+rmdir Remove-Item
+rmo Remove-Module
+rni Rename-Item
+rnp Rename-ItemProperty
+rp Remove-ItemProperty
+rsn Remove-PSSession
+rsnp Remove-PSSnapin
+rujb Resume-Job
+rv Remove-Variable
+rvpa Resolve-Path
+rwmi Remove-WmiObject
+sajb Start-Job
+sal Set-Alias
+saps Start-Process
+sasv Start-Service
+sbp Set-PSBreakpoint
+sc Set-Content
+select Select-Object
+set Set-Variable
+shcm Show-Command
+si Set-Item
+sl Set-Location
+sleep Start-Sleep
+sls Select-String
+sort Sort-Object
+sp Set-ItemProperty
+spjb Stop-Job
+spps Stop-Process
+spsv Stop-Service
+start Start-Process
+sujb Suspend-Job
+sv Set-Variable
+swmi Set-WmiInstance
+tee Tee-Object
+trcm Trace-Command
+type Get-Content
+wget Invoke-WebRequest
+where Where-Object
+wjb Wait-Job
+write Write-Output
+gcb Get-Clipboard Microsoft.PowerShell.Management
+gin Get-ComputerInfo Microsoft.PowerShell.Management
+gtz Get-TimeZone Microsoft.PowerShell.Management
+scb Set-Clipboard Microsoft.PowerShell.Management
+stz Set-TimeZone Microsoft.PowerShell.Management
+add-apppackage Add-AppxPackage Appx
+add-apppackagevolume Add-AppxVolume Appx
+add-msixpackage Add-AppxPackage Appx
+add-msixpackagevolume Add-AppxVolume Appx
+add-msixvolume Add-AppxVolume Appx
+dismount-apppackagevolume Dismount-AppxVolume Appx
+dismount-msixpackagevolume Dismount-AppxVolume Appx
+dismount-msixvolume Dismount-AppxVolume Appx
+get-apppackage Get-AppxPackage Appx
+get-apppackageautoupdatesettings Get-AppxPackageAutoUpdateSettings Appx
+get-apppackagedefaultvolume Get-AppxDefaultVolume Appx
+get-apppackagelasterror Get-AppxLastError Appx
+get-apppackagelog Get-AppxLog Appx
+get-apppackagemanifest Get-AppxPackageManifest Appx
+get-apppackagevolume Get-AppxVolume Appx
+get-msixdefaultvolume Get-AppxDefaultVolume Appx
+get-msixlasterror Get-AppxLastError Appx
+get-msixlog Get-AppxLog Appx
+get-msixpackage Get-AppxPackage Appx
+get-msixpackageautoupdatesettings Get-AppxPackageAutoUpdateSettings Appx
+get-msixpackagedefaultvolume Get-AppxDefaultVolume Appx
+get-msixpackagelasterror Get-AppxLastError Appx
+get-msixpackagelog Get-AppxLog Appx
+get-msixpackagemanifest Get-AppxPackageManifest Appx
+get-msixpackagevolume Get-AppxVolume Appx
+get-msixvolume Get-AppxVolume Appx
+mount-apppackagevolume Mount-AppxVolume Appx
+mount-msixpackagevolume Mount-AppxVolume Appx
+mount-msixvolume Mount-AppxVolume Appx
+move-apppackage Move-AppxPackage Appx
+move-msixpackage Move-AppxPackage Appx
+remove-apppackage Remove-AppxPackage Appx
+remove-apppackageautoupdatesettings Remove-AppxPackageAutoUpdateSettings Appx
+remove-apppackagevolume Remove-AppxVolume Appx
+remove-msixpackage Remove-AppxPackage Appx
+remove-msixpackageautoupdatesettings Remove-AppxPackageAutoUpdateSettings Appx
+remove-msixpackagevolume Remove-AppxVolume Appx
+remove-msixvolume Remove-AppxVolume Appx
+reset-apppackage Reset-AppxPackage Appx
+reset-msixpackage Reset-AppxPackage Appx
+set-apppackageautoupdatesettings Set-AppxPackageAutoUpdateSettings Appx
+set-apppackagedefaultvolume Set-AppxDefaultVolume Appx
+set-msixdefaultvolume Set-AppxDefaultVolume Appx
+set-msixpackageautoupdatesettings Set-AppxPackageAutoUpdateSettings Appx
+set-msixpackagedefaultvolume Set-AppxDefaultVolume Appx
+gcai Get-CimAssociatedInstance CimCmdlets
+gcim Get-CimInstance CimCmdlets
+gcls Get-CimClass CimCmdlets
+gcms Get-CimSession CimCmdlets
+icim Invoke-CimMethod CimCmdlets
+ncim New-CimInstance CimCmdlets
+ncms New-CimSession CimCmdlets
+ncso New-CimSessionOption CimCmdlets
+rcie Register-CimIndicationEvent CimCmdlets
+rcim Remove-CimInstance CimCmdlets
+rcms Remove-CimSession CimCmdlets
+scim Set-CimInstance CimCmdlets
+add-appprovisionedpackage Add-AppxProvisionedPackage Dism
+add-provisionedapppackage Add-AppxProvisionedPackage Dism
+add-provisionedappsharedpackagecontainer Add-AppProvisionedSharedPackageContainer Dism
+add-provisionedappxpackage Add-AppxProvisionedPackage Dism
+apply-windowsunattend Use-WindowsUnattend Dism
+get-appprovisionedpackage Get-AppxProvisionedPackage Dism
+get-provisionedapppackage Get-AppxProvisionedPackage Dism
+get-provisionedappsharedpackagecontainer Get-AppProvisionedSharedPackageContainer Dism
+get-provisionedappxpackage Get-AppxProvisionedPackage Dism
+optimize-appprovisionedpackages Optimize-AppXProvisionedPackages Dism
+optimize-provisionedapppackages Optimize-AppXProvisionedPackages Dism
+optimize-provisionedappxpackages Optimize-AppXProvisionedPackages Dism
+remove-appprovisionedpackage Remove-AppxProvisionedPackage Dism
+remove-provisionedapppackage Remove-AppxProvisionedPackage Dism
+remove-provisionedappsharedpackagecontainer Remove-AppProvisionedSharedPackageContainer Dism
+remove-provisionedappxpackage Remove-AppxProvisionedPackage Dism
+set-apppackageprovisioneddatafile Set-AppXProvisionedDataFile Dism
+set-provisionedapppackagedatafile Set-AppXProvisionedDataFile Dism
+set-provisionedappxdatafile Set-AppXProvisionedDataFile Dism
+remove-etwtracesession Stop-EtwTraceSession EventTracingManagement
+set-autologgerconfig Update-AutologgerConfig EventTracingManagement
+set-etwtracesession Update-EtwTraceSession EventTracingManagement
+get-language Get-InstalledLanguage LanguagePackManagement
+get-preferredlanguage Get-SystemPreferredUILanguage LanguagePackManagement
+get-systemlanguage Get-SystemPreferredUILanguage LanguagePackManagement
+set-preferredlanguage Set-SystemPreferredUILanguage LanguagePackManagement
+set-systemlanguage Set-SystemPreferredUILanguage LanguagePackManagement
+algm Add-LocalGroupMember Microsoft.PowerShell.LocalAccounts
+dlu Disable-LocalUser Microsoft.PowerShell.LocalAccounts
+elu Enable-LocalUser Microsoft.PowerShell.LocalAccounts
+glg Get-LocalGroup Microsoft.PowerShell.LocalAccounts
+glgm Get-LocalGroupMember Microsoft.PowerShell.LocalAccounts
+glu Get-LocalUser Microsoft.PowerShell.LocalAccounts
+nlg New-LocalGroup Microsoft.PowerShell.LocalAccounts
+nlu New-LocalUser Microsoft.PowerShell.LocalAccounts
+rlg Remove-LocalGroup Microsoft.PowerShell.LocalAccounts
+rlgm Remove-LocalGroupMember Microsoft.PowerShell.LocalAccounts
+rlu Remove-LocalUser Microsoft.PowerShell.LocalAccounts
+rnlg Rename-LocalGroup Microsoft.PowerShell.LocalAccounts
+rnlu Rename-LocalUser Microsoft.PowerShell.LocalAccounts
+slg Set-LocalGroup Microsoft.PowerShell.LocalAccounts
+slu Set-LocalUser Microsoft.PowerShell.LocalAccounts
+gip Get-NetIPConfiguration NetTCPIP
+tnc Test-NetConnection NetTCPIP
+add-provisioningpackage Install-ProvisioningPackage Provisioning
+add-trustedprovisioningcertificate Install-TrustedProvisioningCertificate Provisioning
+remove-provisioningpackage Uninstall-ProvisioningPackage Provisioning
+remove-trustedprovisioningcertificate Uninstall-TrustedProvisioningCertificate Provisioning
+gcfg Get-DscConfiguration PSDesiredStateConfiguration
+gcfgs Get-DscConfigurationStatus PSDesiredStateConfiguration
+glcm Get-DscLocalConfigurationManager PSDesiredStateConfiguration
+pbcfg Publish-DscConfiguration PSDesiredStateConfiguration
+rtcfg Restore-DscConfiguration PSDesiredStateConfiguration
+sacfg Start-DscConfiguration PSDesiredStateConfiguration
+slcm Set-DscLocalConfigurationManager PSDesiredStateConfiguration
+tcfg Test-DscConfiguration PSDesiredStateConfiguration
+upcfg Update-DscConfiguration PSDesiredStateConfiguration
+nwsn New-PSWorkflowSession PSWorkflow
+blsmba Block-SmbShareAccess SmbShare
+blsmbclas Block-SmbClientAccessToServer SmbShare
+cssmbo Close-SmbOpenFile SmbShare
+cssmbse Close-SmbSession SmbShare
+dsmbd Disable-SmbDelegation SmbShare
+esmbd Enable-SmbDelegation SmbShare
+grsmba Grant-SmbShareAccess SmbShare
+grsmbclas Grant-SmbClientAccessToServer SmbShare
+gsmba Get-SmbShareAccess SmbShare
+gsmbb Get-SmbBandwidthLimit SmbShare
+gsmbc Get-SmbConnection SmbShare
+gsmbcc Get-SmbClientConfiguration SmbShare
+gsmbccm Get-SmbClientCertificateMapping SmbShare
+gsmbclas Get-SmbClientAccessToServer SmbShare
+gsmbcn Get-SmbClientNetworkInterface SmbShare
+gsmbd Get-SmbDelegation SmbShare
+gsmbgm Get-SmbGlobalMapping SmbShare
+gsmbm Get-SmbMapping SmbShare
+gsmbmc Get-SmbMultichannelConnection SmbShare
+gsmbo Get-SmbOpenFile SmbShare
+gsmbs Get-SmbShare SmbShare
+gsmbsap Get-SmbServerAlternativePort SmbShare
+gsmbsc Get-SmbServerConfiguration SmbShare
+gsmbscm Get-SmbServerCertificateMapping SmbShare
+gsmbscp Get-SmbServerCertProps SmbShare
+gsmbse Get-SmbSession SmbShare
+gsmbsn Get-SmbServerNetworkInterface SmbShare
+gsmbt Get-SmbMultichannelConstraint SmbShare
+nsmbccm New-SmbClientCertificateMapping SmbShare
+nsmbgm New-SmbGlobalMapping SmbShare
+nsmbm New-SmbMapping SmbShare
+nsmbs New-SmbShare SmbShare
+nsmbsap New-SmbServerAlternativePort SmbShare
+nsmbscm New-SmbServerCertificateMapping SmbShare
+nsmbt New-SmbMultichannelConstraint SmbShare
+rksmba Revoke-SmbShareAccess SmbShare
+rksmbclas Revoke-SmbClientAccessToServer SmbShare
+rsmbb Remove-SmbBandwidthLimit SmbShare
+rsmbc Remove-SmbComponent SmbShare
+rsmbcc Reset-SmbClientConfiguration SmbShare
+rsmbccm Remove-SmbClientCertificateMapping SmbShare
+rsmbgm Remove-SmbGlobalMapping SmbShare
+rsmbm Remove-SmbMapping SmbShare
+rsmbs Remove-SmbShare SmbShare
+rsmbsap Remove-SmbServerAlternativePort SmbShare
+rsmbsc Reset-SmbServerConfiguration SmbShare
+rsmbscm Remove-SmbServerCertificateMapping SmbShare
+rsmbt Remove-SmbMultichannelConstraint SmbShare
+ssmbb Set-SmbBandwidthLimit SmbShare
+ssmbcc Set-SmbClientConfiguration SmbShare
+ssmbccm Set-SmbClientCertificateMapping SmbShare
+ssmbp Set-SmbPathAcl SmbShare
+ssmbs Set-SmbShare SmbShare
+ssmbsap Set-SmbServerAlternativePort SmbShare
+ssmbsc Set-SmbServerConfiguration SmbShare
+ssmbscm Set-SmbServerCertificateMapping SmbShare
+udsmbmc Update-SmbMultichannelConnection SmbShare
+ulsmba Unblock-SmbShareAccess SmbShare
+ulsmbclas Unblock-SmbClientAccessToServer SmbShare
+gsmbw Get-SmbWitnessClient SmbWitness
+move-smbclient Move-SmbWitnessClient SmbWitness
+msmbw Move-SmbWitnessClient SmbWitness
+disable-physicaldiskindication Disable-PhysicalDiskIdentification Storage
+disable-storagediagnosticlog Stop-StorageDiagnosticLog Storage
+enable-physicaldiskindication Enable-PhysicalDiskIdentification Storage
+enable-storagediagnosticlog Start-StorageDiagnosticLog Storage
+flush-volume Write-VolumeCache Storage
+get-disksnv Get-DiskStorageNodeView Storage
+get-physicaldisksnv Get-PhysicalDiskStorageNodeView Storage
+get-storageenclosuresnv Get-StorageEnclosureStorageNodeView Storage
+initialize-volume Format-Volume Storage
+write-filesystemcache Write-VolumeCache Storage
+fimo Find-Module PowerShellGet
+inmo Install-Module PowerShellGet
+pumo Publish-Module PowerShellGet
+upmo Update-Module PowerShellGet

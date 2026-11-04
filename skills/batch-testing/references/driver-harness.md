@@ -16,7 +16,7 @@ the file is written, instead of trusting each test to have stubbed everything.
 function Invoke-CmdDriver {
     param(
         [string[]]$Lines, [string]$Dir, [int]$Seconds = 30, [string]$Allow = '^$',
-        [string]$Real = '(?i)\b(reg\s+(query|add|delete|import)|powershell|schtasks|bitsadmin|dism|bcdedit|powercfg|net\s+(stop|start)|sc(\.exe)?\s+(stop|start|config|delete)|takeown|icacls|ipconfig|netsh|wevtutil|taskkill|vssadmin|reagentc|compact(\.exe)?\s+/compactos)\b'
+        [string]$Real = '(?i)\b(reg\s+(query|add|delete|import)|(?:powershell|pwsh)(?:\.exe)?|schtasks|bitsadmin|dism|bcdedit|powercfg|net\s+(stop|start)|sc(\.exe)?\s+(stop|start|config|delete)|takeown|icacls|ipconfig|netsh|wevtutil|taskkill|vssadmin|reagentc|compact(\.exe)?\s+/compactos)\b'
     )
     $live = @($Lines | Where-Object {
         $t = $_.Trim()
@@ -32,6 +32,10 @@ function Invoke-CmdDriver {
     $psi.Arguments = '/d /s /c ""' + $path + '""'
     $psi.WorkingDirectory = $Dir
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    # System32 first, or from Git Bash the child gets GNU find (pitfall 73); no PSModulePath, or under
+    # pwsh 7 every powershell line in the driver gets 7's module folders and fails (pitfall 114).
+    $psi.EnvironmentVariables['Path'] = (Join-Path $env:SystemRoot 'System32') + ';' + $env:Path
+    $psi.EnvironmentVariables.Remove('PSModulePath')
     $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $p = [System.Diagnostics.Process]::Start($psi)
     $p.StandardInput.Close()
@@ -60,7 +64,11 @@ Per line, in order:
 4. Any other line that matches `-Real` makes the runner throw, naming the lines.
 
 It reads text and nothing else. A command assembled from pieces (`%_a%%_b%`) is invisible to
-it, so keep driver lines literal, and put every tool your script calls into `-Real`.
+it, so keep driver lines literal, and put every tool your script calls into `-Real`. The default
+names both PowerShell binaries, `powershell` (5.1) and `pwsh` (7): with `powershell` alone,
+`pwsh -NoProfile -Command "Remove-Item ..."` and `pwsh.exe -c ...` passed the guard, and a full
+path to `pwsh.exe` was refused only because its `PowerShell\7` folder matched (measured on
+5.1.26100 with `-match`).
 
 ## Two settings that fail quietly
 
@@ -86,8 +94,8 @@ Run it with a harmless stand-in for the real command (`hostname` prints the mach
   `if ... echo` and `rem` lines that only name the command are exempt and print the word, not
   the machine name; `echo a ^& b` stays exempt; `if 1==0 (echo yes) else hostname` is refused;
   `echo "done (hostname exit 0)"` stays exempt, and `echo "x" & hostname` is refused;
-- the default `-Real` refuses a `reg query` line and a `powershell` line (they are only ever
-  refused, never run);
+- the default `-Real` refuses a `reg query` line, a `powershell` line and a bare `pwsh` line
+  (they are only ever refused, never run);
 - the exit code comes back, and a hung child is killed on time.
 
 Then mutate the runner, one change at a time, and require a red case each time: dropping the
@@ -164,8 +172,10 @@ Rules from two audits, each found by a mutant that passed or a bug that shipped:
 
 A `powershell -Command "..."` line is easiest to test outside cmd. Take the payload from the
 line, undo the one thing cmd does to it (`%%` to `%`), and refuse a payload holding a `!` or a
-single `%`, which cmd would change and the test cannot copy. Then run it in a child PowerShell
-with the cmdlets it queries faked:
+single `%`, which cmd would change and the test cannot copy. Then run it in a child
+`powershell.exe`, the Windows PowerShell 5.1 the batch starts, not `pwsh` (pitfall 110), with the
+cmdlets it queries faked by global functions, which outrank a cmdlet called by the same bare name
+(measured on 5.1.26100):
 
 ```powershell
 # a provider that does not answer, and one that answers "no such item"
@@ -178,13 +188,16 @@ function global:Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName)
 The worker's own `try`/`catch` then sees `$_.CategoryInfo.Category` as each case says, which tells
 "could not look" from "none" (pitfall 20) without stopping a real service. Shadow every cmdlet
 that could change the machine with a function that exits the child, and give the worker its
-output paths through `$env:` lines in front of the payload.
+output paths through `$env:` lines in front of the payload. A module-qualified call such as
+`Microsoft.PowerShell.Utility\Get-Date` skips the shadow and reaches the real cmdlet (measured on
+5.1.26100), so refuse a payload that names a command together with its module.
 
-`-EncodedCommand` carries the whole script, Base64 of UTF-16, on the command line, and Windows
-limits a command line to 32,767 characters. A crash-log collector with its fakes outgrew it: the
-start failed with *The filename or extension is too long*. Write that text to a `.ps1` in the
-test folder and start it with `-File`. The worker line itself must also stay under cmd's own
-limit of 8,191 characters.
+`-EncodedCommand` carries the whole script, Base64 of UTF-16LE (Microsoft Learn,
+about_PowerShell_exe), on the command line, and Windows limits a command line to 32,767
+characters. A crash-log collector with its fakes outgrew it: the start failed with *The filename
+or extension is too long*. Write that text to a `.ps1` in the test folder, as ASCII or as UTF-8
+with a BOM (5.1 reads a `.ps1` without a BOM in the ANSI code page, pitfall 46), and start it
+with `-File`. The worker line itself must also stay under cmd's own limit of 8,191 characters.
 
 ## Time and PATH in a driver
 
@@ -197,6 +210,13 @@ limit of 8,191 characters.
   `System32\WindowsPowerShell\v1.0`. A routine that starts a job through PowerShell then
   fails as "not recognized" in the driver and nowhere else. Add that folder, and still
   refuse a `powershell` line that is not the routine's own.
+- **Take `PSModulePath` out of the child's environment.** PowerShell 7 puts its own module
+  folders first in `PSModulePath` and drops them only for a `powershell.exe` it starts itself;
+  a `cmd` it starts hands them on. A harness run under `pwsh` thus gives every `powershell` line
+  in the driver 7's copies of the built-in modules, which 5.1 cannot load, and cmdlets such as
+  `Get-Date` fail with *CommandNotFoundException* (Microsoft Learn, about_PSModulePath;
+  pitfall 114). `Invoke-CmdDriver` removes the variable, and the child's 5.1 builds its default
+  path at startup.
 
 ## Stubs with state, and lines that look like prompts
 

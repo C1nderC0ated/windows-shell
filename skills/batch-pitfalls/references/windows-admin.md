@@ -247,7 +247,7 @@ with `Stop` and let only `ObjectNotFound` mean "none":
 
 ```powershell
 try   { $r = @(Get-NetFirewallRule -Group DiagTrack -ErrorAction Stop) }
-catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { 'E 0' | Out-File $env:TOOL_RES -Encoding ASCII; exit 2 }; $r = @() }
+catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { 'E 0' | Out-File -LiteralPath $env:TOOL_RES -Encoding ASCII; exit 2 }; $r = @() }
 ```
 
 Hand "could not look" back as its own result and print a `[FAIL]` that names the service, not a

@@ -3,10 +3,13 @@
 # already available, so Validate-Embedded.ps1 and any Run-Tests.ps1 harness can
 # run under the real interpreter.
 #
-# LINUX ONLY. The sandbox frequently has no pwsh. Rather than skip real
-# parse-validation, drop in the portable Linux build. Idempotent: if pwsh is
-# already on PATH or already installed at the target, it just prints the path.
-# On Windows it refuses (use powershell.exe 5.1, see Validate-Embedded.ps1).
+# FOR LINUX. The sandbox frequently has no pwsh. Rather than skip real
+# parse-validation, drop in the portable Linux (glibc) build of PowerShell 7.
+# Idempotent: a pwsh already on PATH, or already installed at the target, is
+# printed and accepted (exit 0). The PATH check comes first and holds on any
+# system, so on Windows it can hand back pwsh 7 while a batch runs
+# powershell.exe 5.1. Without a pwsh on PATH, Windows and macOS are refused
+# with a pointer to powershell.exe 5.1 (see Validate-Embedded.ps1).
 #
 # Usage:  bash setup_pwsh.sh [version]
 #         eval "$(bash setup_pwsh.sh --print-path)"   # to get PWSH=... for a caller

@@ -89,13 +89,15 @@ emptied". Count the bin before and after instead. Shell folder 10 (`ssfBITBUCKET
 Recycle Bin on every drive:
 
 ```bat
-start "" /min /wait powershell -NoProfile -Command "function N{ try{ (New-Object -ComObject Shell.Application).Namespace(10).Items().Count }catch{ -1 } }; $n0=N; try{ Clear-RecycleBin -Force -ErrorAction SilentlyContinue }catch{}; $n1=N; ('' + $n0 + ' ' + $n1) | Out-File -FilePath $env:RB_RES -Encoding ASCII"
+start "" /min /wait powershell -NoProfile -Command "function N{ try{ (New-Object -ComObject Shell.Application).Namespace(10).Items().Count }catch{ -1 } }; $n0=N; try{ Clear-RecycleBin -Force -ErrorAction SilentlyContinue }catch{}; $n1=N; ('' + $n0 + ' ' + $n1) | Out-File -LiteralPath $env:RB_RES -Encoding ASCII"
 ```
 
 Empty afterwards is `[OK]` (*already empty* when the first count was 0), items left are a
 `[WARN]` with their number, and `-1` is "could not tell". Measured on build 26100: a count taken
 again in the same process saw a file sent to the bin, and its restore, at once. Keep the `try`
 around the cmdlet; one that throws would otherwise end the worker before it writes its answer.
+The answer goes out through `Out-File -LiteralPath`: in Windows PowerShell 5.1 `-FilePath` reads
+`[` and `]` in the path as wildcards, and the answer file never appears (pitfall 87).
 
 ---
 

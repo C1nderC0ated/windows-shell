@@ -16,9 +16,11 @@ dependency-free, stock PowerShell 5.1) that asserts invariants: every label reso
 settings round-trip, presets are valid, status reporting stays honest. `analyze_batch.py`
 is the batch-side half of that harness: it ports the structural checks and adds the
 cmd-specific lints. The harness runs under Windows PowerShell 5.1, so the 5.1 rules in the
-`embedded-powershell` skill bind it too (no `? :`, `??`, `&&`, `||` or `Join-String`; assign
-`ConvertFrom-Json` before piping it), and a pass under `pwsh` 7 proves nothing about them. A mature harness (the reference
-guards well over a hundred invariants) converges on these patterns:
+`embedded-powershell` skill bind it too (no `? :`, `??`, `??=`, `${x}?.` or `${x}?[]`, `&&`, `||`
+or `Join-String`, and no 7-only parameters such as `ConvertFrom-Json -AsHashtable` or
+`ForEach-Object -Parallel`; assign `ConvertFrom-Json` before piping it), and a pass under `pwsh` 7
+proves nothing about them. A mature harness (the reference guards well over a hundred invariants)
+converges on these patterns:
 
 - **Helpers, not frameworks.** `Invoke-Test 'name' { ... }` with
   `Assert-True $cond 'message'`, plus `Read-Lines` and `Get-RoutineBody -Label 'X'` to
@@ -74,8 +76,10 @@ guards well over a hundred invariants) converges on these patterns:
   ```
 - **Helpers that `return ,$array` do not survive a pipeline - assign first, always.** The
   comma operator defeats unrolling, so any pipeline fed by the call itself receives the
-  array as **one object**; `-join` then stringifies it to the literal `System.String[]`,
-  every `-match` reads garbage and every `-notmatch` passes vacuously:
+  array as **one object**. A `Where-Object` then passes or drops the whole array at once, so a
+  filter meant to strip comments keeps every line or none; and `@( )` around the result holds
+  one element, so `-join` stringifies it to the literal `System.String[]`, every `-match` reads
+  garbage and every `-notmatch` passes vacuously (both measured on 5.1.26100):
 
   ```powershell
   $b = Get-RoutineBody -Label 'X'; $b | Where-Object {...}   # fine - assignment unwraps
@@ -115,7 +119,7 @@ guards well over a hundred invariants) converges on these patterns:
   redraws. That proved both halves of one fix: the pre-fix shape spun forever and was killed
   at 60 s; the fixed one drew once and exited on the first key.
 - **A driver must not be able to run the real thing.** Build it through one runner that
-  refuses any line holding a real system command (`reg`, `dism`, `bcdedit`, `powershell`, ...)
+  refuses any line holding a real system command (`reg`, `dism`, `bcdedit`, `powershell`, `pwsh`, ...)
   and throws before the file is written. Lines that only hand a command to a stubbed routine
   (`call :RunLive "dism ..."`) pass an `-Allow` pattern anchored through the closing quote (a
   loose one lets `... & dism` through); `echo` lines that chain nothing are exempt. Read the
@@ -199,11 +203,13 @@ entries exist because a confident belief was wrong, so settle a doubt with a two
 - **A stub swallowed control.** A `.cmd` standing in for a tool is not transparent: a script
   that runs `adb ...` without `call` jumps into the stub and never returns (pitfall 29).
   Inside `for /f ('...')` a stub is fine (a child runs it); everywhere else use a small
-  compiled `.exe`, which returns like the real tool -
+  compiled `.exe`, which returns like the real tool. In Windows PowerShell 5.1,
   `Add-Type -TypeDefinition $cs -OutputAssembly adb.exe -OutputType ConsoleApplication`
-  builds one in a second. One that keeps state between calls (a setting written, then read
-  back) and can refuse, silently ignore, or act as a dropped connection covers every branch
-  of an honest-status check.
+  builds one; `pwsh` 7.1 and later stop with a terminating error on `ConsoleApplication`
+  (Microsoft Learn, Add-Type: "As of PowerShell 7.1, `ConsoleApplication` and
+  `WindowsApplication` aren't supported"), so build the stub with `powershell.exe`. One that
+  keeps state between calls (a setting written, then read back) and can refuse, silently
+  ignore, or act as a dropped connection covers every branch of an honest-status check.
 - **The failing stand-in did not fail.** A probe needs a command that fails on purpose. One
   used `find "zzz-not-there" "%~f0"`, which succeeded: the probe file itself contains
   the string, on that very line. The run then "showed" that `call :sub || x` ignores a

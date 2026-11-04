@@ -1,6 +1,6 @@
 ---
 name: batch-pitfalls
-description: "Catalog of 111 Windows batch/cmd and embedded PowerShell pitfalls, most of them measured, each with symptom, cause and fix, plus the analyzer code where one flags it (most are review rules no tool can flag). Covers delayed expansion, parentheses and blocks, quoting and carets, redirects and pipes, goto, call and labels, errorlevel and exit codes, set /p and choice, encodings and line endings, the console, deleting files and forfiles, downloads, backups, undo files and honest [OK]/[FAIL] lines, registry, services, scheduled tasks, PATH, power and boot configuration, adb and Android, and test setups that mislead. Use when reviewing or auditing a batch script, when an analyzer finding or a strange batch behaviour needs explaining, before designing a backup, restore or undo path, or before writing code in any of these areas."
+description: "Catalog of 114 Windows batch/cmd and embedded PowerShell pitfalls, most of them measured, each with symptom, cause and fix, plus the analyzer code where one flags it (most are review rules no tool can flag). Covers delayed expansion, parentheses and blocks, quoting and carets, redirects and pipes, goto, call and labels, errorlevel and exit codes, set /p and choice, encodings and line endings, the console, deleting files and forfiles, downloads, backups, undo files and honest [OK]/[FAIL] lines, registry, services, scheduled tasks, PATH, power and boot configuration, adb and Android, and test setups that mislead. Use when reviewing or auditing a batch script, when an analyzer finding or a strange batch behaviour needs explaining, before designing a backup, restore or undo path, or before writing code in any of these areas."
 ---
 
 # Batch / cmd pitfall catalog
@@ -120,7 +120,7 @@ finding needs context or when writing new code.
 | 46 | PowerShell 5.1 reads a UTF-8 `.ps1` without a BOM as ANSI | (review) | — |
 | 57 | A PowerShell read error does not reach `catch` unless it is terminating — the worker exits 0 with an empty result; an empty input file raises no error even then, so refuse empty text in the worker too | (review) | — |
 | 72 | PowerShell keeps a `[byte]` across `-shl`, so `$b[$i] -shl 8` wraps to 0 - widen to `[int]` before shifting (an SRV port of 41234 read as 18) | (review) | — |
-| 74 | An alias wins over a function of the same name: `function RI` in a worker is never called, `RI` runs Remove-Item - prefix helper names and check them with `Get-Alias -Name` | `ps-alias-function` (extract_ps) | ERROR |
+| 74 | An alias wins over a function of the same name: `function rd` written to read a file runs Remove-Item and deletes it, and modules add aliases as they load - prefix helper names and check them with `Get-Alias -Name` | `ps-alias-function` (extract_ps), the alias hook | ERROR |
 | 75 | `New-Object IO.FileStream(..., 1, 'DeleteOnClose')` binds the `bool useAsync` overload, so the file stays - pass `[IO.FileOptions]::DeleteOnClose` and the other enums typed | (review) | — |
 | 76 | Windows PowerShell 5.1 cannot parse `$a[$i, $j]` inside a method call's arguments (`$sb.Append($a[$y, $x])`) - assign it first or wrap it in `( )` | `ps-index-in-call` (extract_ps) | ERROR |
 | 87 | `Out-File -FilePath` takes wildcards, so a `[ ]` in the path writes nothing (exit 0 under SilentlyContinue) - use `-LiteralPath` | (review) | — |
@@ -129,6 +129,9 @@ finding needs context or when writing new code.
 | 109 | A failed `[int]::TryParse` leaves 0, and 0 passes an at-least-0 check - test the boolean, or an age floor deletes everything | (review) | — |
 | 110 | A batch's `powershell` is Windows PowerShell 5.1: the ternary `? :`, `??`, `??=`, `&&` and `\|\|` are parse errors there and `Join-String` does not exist, while a check under `pwsh` 7 passes them - write the 5.1 form | `ps-not-in-51` (extract_ps) | ERROR |
 | 111 | In Windows PowerShell 5.1 a native tool's stderr redirected inside PowerShell (`2>&1`, `2>$null`) becomes errors: `$?` turns false on exit 0 and `$ErrorActionPreference='Stop'` throws on the first warning - merge or drop it inside the child (`cmd /d /c "tool 2>&1"`) or give that call `Continue`, and test `$LASTEXITCODE`; `pwsh` 7.2+ hides it | (review) | — |
+| 112 | Since the December 2025 update for CVE-2025-54100, Windows PowerShell 5.1's `Invoke-WebRequest`, and `curl` and `wget`, its aliases there, ask a security question before they parse a page unless `-UseBasicParsing` is given: an error under `-NonInteractive`, a hang in a hidden window - pass `-UseBasicParsing` on every call, write `curl.exe` for curl's own options, and start hidden workers with `-NonInteractive` | `ps-51-differs` (extract_ps) | WARN |
+| 113 | In Windows PowerShell 5.1 a native tool's binary stdout that PowerShell captures, pipes or redirects with `>` is turned into text and corrupted (`adb exec-out screencap -p > s.png` in a worker), while 7.4+ keeps the bytes of a `>` or a pipe into another program - let the tool write the file (`adb pull`, `curl.exe -o`) or redirect inside `cmd /d /c` | (review) | — |
+| 114 | A batch started from PowerShell 7 (a `pwsh` prompt, a harness under `pwsh`, an agent's shell) inherits 7's `PSModulePath` through cmd, so its `powershell` 5.1 finds 7's `Microsoft.PowerShell.*` modules first and their cmdlets fail with `CommandNotFoundException`, while the one-liner can still exit 0 - `set "PSModulePath="` in the batch before calling `powershell`, or remove it from a runner's child environment | (review) | — |
 
 ### Windows administration ([references/windows-admin.md](references/windows-admin.md))
 
@@ -137,7 +140,7 @@ finding needs context or when writing new code.
 | 8 | Non-idempotent powercfg / duplicate schemes | (review) | — |
 | 17 | Generated .reg files: escape backslashes and quotes, never strip | (review) | — |
 | 19 | `setx` truncates PATH and flattens `REG_EXPAND_SZ` | (review) | — |
-| 20 | A wrong identifier fails quietly — absent is not success; a CIM cmdlet's empty answer can also mean its service is down (only `ObjectNotFound` means none) | (review) | — |
+| 20 | A wrong identifier fails quietly — absent is not success; a CIM cmdlet's empty answer can also mean its service is down: for a CDXML cmdlet queried by one exact value only `ObjectNotFound` means none, while a wildcard query or a `Get-CimInstance -Filter` that matches nothing returns nothing without an error, so there only an error-free run under `Stop` means none | (review) | — |
 | 21 | A CIM namespace is only as good as its worst provider | (review) | — |
 | 26 | Localized command output is not a data source | (review) | — |
 | 56 | A `reg query` read with `tokens=1,3` cannot see the value's type — a REG_SZ `0x1` passes a DWORD gate | (review) | — |

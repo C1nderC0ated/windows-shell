@@ -27,8 +27,11 @@ hands over a batch project (often a zip with a README), start here.
 so a bare `python scripts/x.py` fails from the project folder. Every command below uses the
 full path of the skill folder (already filled in when you read this) and is run from the
 project folder, in Git Bash and in PowerShell alike. That is why each command is one line: a
-trailing `\` continues a line only in bash, PowerShell rejects it (`Missing expression after
-unary operator '--'`; its own continuation character is the backtick). Use `python`, not
+trailing `\` continues a line only in bash. PowerShell, whose continuation character is the
+backtick, passes the `\` to the command as a literal argument and starts a new command on the
+next line: a parse error when that line begins with an option such as `--json` (`Missing
+expression after unary operator '--'`), a second, separate command otherwise (measured on
+5.1.26100: `python x.py \` and `script.cmd` became two commands). Use `python`, not
 `python3`: on Windows `python3` is often a Microsoft Store stub that prints nothing useful, or
 is not installed at all. One name failing proves nothing: if `python` is not found, try `py -3`
 (the Windows launcher), then `python3` (a Linux or macOS box without `python`), and call Python
@@ -37,7 +40,7 @@ missing only when all three fail.
 **The plugin's other skills.** `embedded-powershell` (PowerShell inside a .bat: the 5.1 rules,
 quoting and JSON traps, what `Add-Type` costs at startup, a logo or spinner animated while a
 prompt waits, and validating one-liners), `batch-testing` (harnesses, drivers, mutation testing,
-several agents on one script) and `batch-pitfalls` (the catalog of 111 pitfalls; load it for a
+several agents on one script) and `batch-pitfalls` (the catalog of 114 pitfalls; load it for a
 review or an audit, and before a feature that deletes files, downloads, writes backups or undo
 files, or touches the registry, services, scheduled tasks, PATH, boot entries or adb, since most
 of its rows are review rules the analyzer cannot flag). Load the one the task reaches; this skill
@@ -314,9 +317,9 @@ When wrapping up a batch project:
 | `scripts/apply_diff.py` | Transplant one sandbox's changes (snapshot -> edited) onto a master as context-anchored hunks; refuses a stale anchor and writes nothing; `--insert-fallback` places shared-anchor insertions and reports each. | `python "${CLAUDE_SKILL_DIR}/scripts/apply_diff.py" snapshot.cmd edited.cmd master.cmd --apply --insert-fallback` |
 | `scripts/build_runner.py` | A trimmed copy of a `Run-Tests.ps1`-style harness: the header, the helper block, the listed `# N.` tests, optional extra tests, the summary; BOM + LF kept. | `python "${CLAUDE_SKILL_DIR}/scripts/build_runner.py" tests/Run-Tests.ps1 out.ps1 --extra tests_new.ps1 1 99 125` |
 | `scripts/renumber_tests.py` | Renumber an agent's `# 9NN.` placeholder tests into the harness sequence (and the same numbers in its README snippets); prints the mapping. | `python "${CLAUDE_SKILL_DIR}/scripts/renumber_tests.py" tests_new.ps1 206 out.ps1 README_SNIPPETS.md out.md` |
-| `scripts/extract_ps.py` | Extract + statically lint embedded PowerShell one-liners. | `python "${CLAUDE_SKILL_DIR}/scripts/extract_ps.py" script.cmd --show` |
+| `scripts/extract_ps.py` | Extract + statically lint embedded PowerShell one-liners, or a whole `.ps1`/`.psm1`; the alias names come from `scripts/ps51_aliases.txt`. | `python "${CLAUDE_SKILL_DIR}/scripts/extract_ps.py" script.cmd --show` |
 | `scripts/Validate-Embedded.ps1` | Real-parser validation of embedded PS + optional harness run. Runs in `powershell.exe` 5.1 on Windows. | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_SKILL_DIR}/scripts/Validate-Embedded.ps1" -CmdFile script.cmd` |
-| `scripts/setup_pwsh.sh` | **Linux only** (refuses elsewhere): install PowerShell from the official tarball when absent. Not needed on Windows. | `bash "${CLAUDE_SKILL_DIR}/scripts/setup_pwsh.sh"` |
+| `scripts/setup_pwsh.sh` | **For Linux**: with no `pwsh` on PATH it installs the glibc Linux build of PowerShell 7 from the official tarball into `/opt/pwsh`, and refuses on other systems; a `pwsh` already on PATH is accepted on any system (exit 0). Not needed on Windows, where `powershell.exe` 5.1 runs the validator. | `bash "${CLAUDE_SKILL_DIR}/scripts/setup_pwsh.sh"` |
 
 The Python scripts have no dependencies. `analyze_batch.py`, `menuscan.py` and
 `Validate-Embedded.ps1` exit nonzero on real problems, so they compose into CI or a harness.
@@ -343,8 +346,9 @@ Bash tool in every session where the plugin is enabled: a Bash command that hold
 backslash is refused (exit 2), and the refusal says why and what to do instead. The hook sees
 the command before the halving. It refuses every doubled backslash, not only those in heredocs:
 the tool halves them all, so the text bash gets is never the text written. It is plain Python
-run through `python -c`, with no backslash and no path in it, so it needs only `python` on PATH;
-without it the hook fails open and the command runs. To see whether the plugin's hooks run in a
+run through `python -I -c`, with no backslash and no path in it, so it needs only `python` on PATH;
+without it the hook fails open and the command runs. `-I` keeps the project's folder off Python's
+import path, so a `json.py` there never runs inside a hook. To see whether the plugin's hooks run in a
 session, ask for `echo windows-shell-guard-check`: a second hook in the same file refuses it with
 "The windows-shell plugin hooks are active in this session". Keep the matcher to `Bash`: the
 PowerShell tool was measured passing `'A\\B'` through intact. `tests/test_bash_guard.py` runs
@@ -353,6 +357,6 @@ both hooks' exact text through Git Bash.
 **Where the self-check prints instead,** the plugin's hooks do not run in that session. Put the
 guard in the `hooks` section of `~/.claude/settings.json` there: event `PreToolUse`, matcher
 `Bash`, type `command`, and the guard's command copied as it stands (it is a JSON string already)
-from `${CLAUDE_PLUGIN_ROOT}/hooks/hooks.json`, the first of its two hooks. Leave the self-check
+from `${CLAUDE_PLUGIN_ROOT}/hooks/hooks.json`, the first hook in its `Bash` group. Leave the self-check
 out, or it will report the plugin's hooks active where only the copy runs. Claude Code picks the
 edit up mid-session; a live `printf '%s' 'A\\B'` must then come back refused.

@@ -634,7 +634,11 @@ What the end-of-line rule does inside blocks is pitfall 54.
   scans batch `>> "!bat!" echo ...` lines for `goto :label`, `call :label` or the variable
   names it watches reads a generator's echoed lines as code. Either generate the `.bat` from
   PowerShell (`Set-Content -LiteralPath`) or keep pure-cmd `.bat` generators flat (no internal
-  `:label` jumps, and none of the harness's watched variable names, on `echo` lines).
+  `:label` jumps, and none of the harness's watched variable names, on `echo` lines). Give that
+  `Set-Content` an explicit `-Encoding Ascii`, or `Oem` for letters outside ASCII that the OEM
+  code page holds (`Ascii` turns them into `?`, pitfall 46). Without one, Windows PowerShell 5.1
+  writes the ANSI code page and `pwsh` 7 writes UTF-8 without a BOM, while cmd reads a `.bat` in
+  the console code page, by default the OEM one.
 
 ---
 
@@ -936,9 +940,15 @@ set "_SUSIG="                          :: "clear the value" - actually blanks th
 ```
 
 Everything downstream then receives an empty path. In the case this came from, the empty
-path was handed to a PowerShell child, whose `Out-File -FilePath $null` prompted for the
-missing parameter in a **minimized** window (see pitfall 45), so the whole screen waited
-on input that could not arrive.
+path left the PowerShell child's `Out-File` with no path argument at all, and its prompt for
+the missing mandatory parameter waited in a **minimized** window (see pitfall 45), so the
+whole screen waited on input that could not arrive. A `$null` value does not prompt.
+Measured on 5.1.26100: `Out-File -FilePath $env:X` with `X` unset fails at binding (*Cannot
+bind argument to parameter 'FilePath' because it is null*), and an empty string fails the
+same way. PowerShell prompts only when the parameter is missing from the command, as when
+cmd expands an empty `%var%` out of the `-Command` text; under `-NonInteractive` that prompt
+is an error instead (*Cannot process command because of one or more missing mandatory
+parameters: FilePath*).
 
 **Detection.** Static and cheap: collect every `set "NAME=` in the script, group by
 lower-cased name, and flag any group holding more than one spelling. Worth running once

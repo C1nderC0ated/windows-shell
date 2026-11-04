@@ -18,6 +18,9 @@ Traps in the PowerShell a batch tool runs: 5.1 syntax and behaviour, aliases, er
 109. [A failed TryParse leaves 0, and 0 passes an at-least-0 check](#109-a-failed-tryparse-leaves-0-and-0-passes-an-at-least-0-check)
 110. [A batch's `powershell` is 5.1: PowerShell 7 operators and `Join-String` fail there](#110-a-batchs-powershell-is-51-powershell-7-operators-and-join-string-fail-there)
 111. [In Windows PowerShell 5.1 a native tool's redirected stderr is an error](#111-in-windows-powershell-51-a-native-tools-redirected-stderr-is-an-error)
+112. [In Windows PowerShell 5.1 `Invoke-WebRequest` asks a question unless `-UseBasicParsing` is given](#112-in-windows-powershell-51-invoke-webrequest-asks-a-question-unless--usebasicparsing-is-given)
+113. [In Windows PowerShell 5.1 a native tool's binary stdout is turned into text](#113-in-windows-powershell-51-a-native-tools-binary-stdout-is-turned-into-text)
+114. [A batch started from PowerShell 7 hands 7's module path to `powershell`, and 5.1's cmdlets fail to load](#114-a-batch-started-from-powershell-7-hands-7s-module-path-to-powershell-and-51s-cmdlets-fail-to-load)
 
 ---
 
@@ -34,16 +37,19 @@ translation.
 **Detection.** Review rule: any PowerShell code that shells out to `reg.exe`
 with value *data* (not just key paths) in its arguments.
 
-**Fix.** Stay inside PowerShell/.NET for the write: `Set-ItemProperty` with the
-hive short-name converted to a PSDrive path:
+**Fix.** Stay inside PowerShell/.NET for the write: `Set-ItemProperty` on the key
+path with `Registry::` in front, which takes every hive spelling (`HKLM`,
+`HKEY_LOCAL_MACHINE`, `HKU`, `HKCR`). Converting the hive to a drive is not enough:
+only `HKLM:` and `HKCU:` exist by default, so an `HKU` or `HKCR` key has no drive, and
+the long `HKEY_...` names that `reg query` prints match no drive name (measured on
+5.1.26100 with `Test-Path -LiteralPath` and `Get-PSDrive -PSProvider Registry`):
 
 ```powershell
 # before  (quote in $d arrives mangled)
 reg add $k /v $n /t REG_SZ /d $d /f
 
 # after
-$pk = $k -replace '^HKLM\\','HKLM:\' -replace '^HKCU\\','HKCU:\'
-Set-ItemProperty -LiteralPath $pk -Name $n -Value $d
+Set-ItemProperty -LiteralPath ('Registry::' + $k) -Name $n -Value $d
 ```
 
 ---
@@ -53,27 +59,49 @@ Set-ItemProperty -LiteralPath $pk -Name $n -Value $d
 **Symptom.** A screen draws its header and then nothing. Output appears only after the
 user types something. `start /min /wait` never returns.
 
-**Cause.** A cmdlet given `$null` for a **mandatory** parameter does not fail — PowerShell
-*prompts* for it. `$ErrorActionPreference='SilentlyContinue'` does not suppress a
-parameter prompt. Under `start "" /min /wait` the prompt is drawn in a minimized window
-nobody is looking at, and the parent blocks on `/wait` indefinitely:
+**Cause.** A PowerShell child that asks a question waits for the answer. It asks when a
+**mandatory** parameter is missing from the command altogether ("Supply values for the
+following parameters:"), for `Read-Host` and for a confirmation, and
+`$ErrorActionPreference='SilentlyContinue'` suppresses none of them. Under
+`start "" /min /wait` the prompt is drawn in a minimized window nobody is looking at, and
+the parent blocks on `/wait` indefinitely. A parameter goes missing when it is left out, or
+when cmd expands an unset `%VAR%` in the `-Command` text to nothing, so the argument is gone
+before PowerShell reads the line:
 
-```powershell
-$sg | Out-File -FilePath $env:TOOL_SIG   # env var unset -> $null -> "Supply values for..."
+```bat
+rem TOOL_SRC unset: PowerShell runs Get-Content with no path and asks for Path
+start "" /min /wait powershell -NoProfile -Command "$c = Get-Content %TOOL_SRC%; ..."
 ```
 
-An empty *string* errors instead (and is swallowed), so this only bites when the variable
-is genuinely unset — which is why a case-collision (pitfall 38) or a typo'd hand-off name
-produces a hang rather than an error.
+A value that arrives as `$null` or empty does not prompt. An unset `$env:` variable fails
+parameter binding (`Out-File -FilePath $env:TOOL_SIG` stops with *Cannot bind argument to
+parameter 'FilePath' because it is null.*), so does an empty string, and `SilentlyContinue`
+swallows both: the worker goes on without writing. A named parameter whose `%VAR%` vanished
+does not prompt either (*Missing an argument for parameter 'FilePath'*), and neither does a
+piped cmdlet whose parameter the pipeline could fill: `$sg | Out-File` with no path fails at
+once with *Cannot process argument because the value of argument "path" is null*, while
+`Out-File -InputObject $sg` with no path asks for `FilePath`. So a case-collision (pitfall 38)
+or a typo'd hand-off name hangs the parent only through a bare `%VAR%` argument; read as
+`$env:VAR`, it loses the answer silently (the errors measured on 5.1.26100 under
+`-NonInteractive`; the hang itself was not run).
 
-**Detection.** Every environment variable a child depends on should be set immediately
-before the `start` line, and any cmdlet taking a path from `$env:` should be guarded.
+**Detection.** Review rule: a PowerShell child started hidden or minimized without
+`-NonInteractive`, a cmdlet argument written as `%VAR%` inside a `-Command` string, and a
+`Read-Host` or a confirmation in such a child. Every environment variable a child depends
+on should be set immediately before the `start` line, and any cmdlet taking a path from
+`$env:` should be guarded.
 
-**Fix.** Guard the call on the value being present, so a missing hand-off degrades to
-"skipped" instead of "hung":
+**Fix.** Start a hidden child with `-NonInteractive`, which turns every prompt into an
+error (Microsoft Learn, about_PowerShell_exe): the missing path above then stops at once
+with *Cannot process command because of one or more missing mandatory parameters: Path.*,
+and a `try{...}catch{exit 1}` worker exits 1, under `SilentlyContinue` too (measured on
+5.1.26100). Hand values over in environment variables rather than as `%VAR%` in the
+command text, and guard a cmdlet on the value being present, so a missing hand-off is
+skipped on purpose; unguarded, the unset variable fails binding, which `SilentlyContinue`
+hides:
 
 ```powershell
-if($env:TOOL_SIG){ $sg | Out-File -FilePath $env:TOOL_SIG -Encoding ASCII }
+if($env:TOOL_SIG){ $sg | Out-File -LiteralPath $env:TOOL_SIG -Encoding ASCII }
 ```
 
 When testing such a child, run the harness once with stdin attached (not `< nul`) — the
@@ -86,16 +114,33 @@ redirect makes a prompt fail instantly and hides exactly this bug.
 **Symptom.** Em dashes and arrows in a generated file come out as `â€"` / `Ã¢â‚¬`. The
 script that wrote them looks correct in every editor.
 
-**Cause.** Windows PowerShell 5.1 assumes the **ANSI** code page for a `.ps1` with no BOM.
-Every non-ASCII literal in the script is therefore already mojibake by the time it is a
-string in memory; writing it back as UTF-8 encodes the mojibake faithfully. The same
-asymmetry bites `Get-Content` on a UTF-8-no-BOM *data* file.
+**Cause.** Windows PowerShell 5.1 assumes the **ANSI** code page for a `.ps1` or `.psm1`
+with no BOM. Every non-ASCII literal in the script is therefore already mojibake by the
+time it is a string in memory; writing it back as UTF-8 encodes the mojibake faithfully.
+The same asymmetry bites `Get-Content` on a UTF-8 *data* file without a BOM, the kind a
+worker writes: without `-Encoding`, 5.1's `Get-Content` reads such a file in the ANSI code
+page (Microsoft Learn, about_Character_Encoding). Read it with `Get-Content -Encoding UTF8`,
+which in 5.1 reads UTF-8 with or without a BOM, or with `[IO.File]::ReadAllText`. Measured
+on 5.1.26100: a Cyrillic name in a BOM-less JSON file came back from plain
+`Get-Content -Raw` as 15 characters of mojibake, and as its 8 characters with
+`-Encoding UTF8` or `ReadAllText`; with a BOM all three reads were right. PowerShell 7
+reads such a file as UTF-8, so a test there passes.
 
 The companion hazard is `Set-Content -Encoding ascii`, which maps every non-ASCII
 character to `?` — a one-line command can flatten every dash and arrow in a document.
 
-**Detection.** Any non-ASCII character in a `.ps1`; any `-Encoding ascii` writing a file
-that is not required to be ASCII.
+Writing differs too. PowerShell 7 writes UTF-8 without a BOM by default, while in 5.1
+(Microsoft Learn, about_Character_Encoding) `Out-File`, `>` and `>>` write UTF-16LE,
+`Set-Content` and `Add-Content` write the ANSI code page to a new or empty file,
+`-Encoding UTF8` writes a BOM, and `Export-Csv` writes ASCII. The names `utf8NoBOM`,
+`utf8BOM` and `ansi` and code-page numbers do not exist in 5.1: `-Encoding utf8NoBOM` fails
+parameter binding, so the cmdlet writes nothing (measured on 5.1.26100). Write BOM-less
+UTF-8 through .NET, as below; `[IO.File]::WriteAllText` takes the same encoding object for
+one string.
+
+**Detection.** Any non-ASCII character in a `.ps1` or `.psm1` that has no BOM (5.1 reads
+both as UTF-8 when they have one: measured on 5.1.26100); any `-Encoding ascii` writing a
+file that is not required to be ASCII.
 
 **Fix.** Keep `.ps1` files pure ASCII and hold the non-ASCII text in a UTF-8 data file
 read with `[System.IO.File]::ReadAllLines`, which honours UTF-8 regardless of BOM. Write
@@ -124,12 +169,14 @@ lines read and exited 0; with it, `catch` ran and the exit code was 1. A blocked
 common in a tweaker's world - antivirus scanning a fresh copy, a game holding its config.
 
 **An empty file raises nothing, so `Stop` does not help there.** On Windows PowerShell 5.1,
-`Get-Content -Raw` on a zero-byte file returns `$null` with no error, and nothing piped into
-`ConvertFrom-Json` gives no output and no error, also under `$ErrorActionPreference='Stop'`. A
-restore worker that loops over the parsed items then runs zero times, writes `0 0 0` and exits 0;
-the size check below passes, because the result file holds the counts. A file with only a newline
-ends the same way. Measured on build 26100: a missing and a locked file threw with `Stop`; a 0-byte
-and a newline-only file did not.
+`Get-Content -Raw` on a zero-byte file returns `$null` with no error, and `ConvertFrom-Json` then
+outputs nothing, also under `$ErrorActionPreference='Stop'`. A restore worker that loops over the
+parsed items then runs zero times, writes `0 0 0` and exits 0; the size check below passes, because
+the result file holds the counts. A file that holds only white space, such as one line break,
+raises no error either, but `ConvertFrom-Json` outputs one `$null`: `@($items).Count` is 1, a
+`ForEach-Object` loop runs once with `$_` as `$null`, and a `foreach` loop runs zero times.
+Measured on build 26100: a missing and a locked file threw with `Stop`; a 0-byte file and files
+holding only CR LF, only LF, or three spaces and CR LF did not.
 
 **Detection.** Review rule: a `powershell -Command "try{...}catch{exit N}"` worker that reads
 a file (or calls any cmdlet) without `$ErrorActionPreference='Stop'` or `-ErrorAction Stop`, or
@@ -139,16 +186,17 @@ one that loops over a file's parsed content and does not refuse empty text.
 batch side, since "read nothing" and "read an empty file" look the same from there:
 
 ```bat
-start "" /min /wait powershell -NoProfile -Command "$ErrorActionPreference='Stop';try{$c=Get-Content -LiteralPath $env:TOOL_SRC; ... ;exit 0}catch{exit 1}"
+start "" /min /wait powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop';try{$c=Get-Content -Encoding UTF8 -LiteralPath $env:TOOL_SRC; ... ;exit 0}catch{exit 1}"
 if not "%errorlevel%"=="0" exit /b 1
 for %%F in ("!out!") do if %%~zF EQU 0 exit /b 1
 ```
 
-Refuse empty text in the worker, before the parse:
+Refuse empty text in the worker, before the parse, and read the file as UTF-8 (without
+`-Encoding UTF8`, 5.1 reads a BOM-less file in the ANSI code page, pitfall 46):
 
 ```powershell
 $ErrorActionPreference='Stop'
-try { $raw = Get-Content -Raw -LiteralPath $env:TOOL_SRC
+try { $raw = Get-Content -Raw -Encoding UTF8 -LiteralPath $env:TOOL_SRC
       if ($null -eq $raw -or $raw -notmatch '\S') { throw 'empty' }   # Stop does not catch an empty file
       $items = $raw | ConvertFrom-Json
       ... ; exit 0 } catch { exit 1 }
@@ -175,8 +223,9 @@ batch side when a limited window cannot read it at all.
 came out as 18, a record length over 255 would have walked the parser off the record.
 
 **Cause** (measured on Windows PowerShell 5.1). `$b[$i] -shl 8` on a `[byte]` element of a byte
-array stays a `[byte]` and wraps to 0; the `-bor` with the next byte then yields that byte alone.
-The same happens to a compression pointer built from `($len -band 0x3F) -shl 8`.
+array stays a `[byte]` and wraps to 0 (an `[int16]` wraps the same way); the `-bor` with the next
+byte then yields that byte alone. A compression pointer built from `($len -band 0x3F) -shl 8` does
+not wrap, even with `$len` a `[byte]`, because `-band` with the `0x3F` literal returns an `[int]`.
 
 **Fix.** Widen before shifting: `([int]$b[$i] -shl 8) -bor [int]$b[$i + 1]`. An oracle that only
 checked names would never have seen it; the port was in the output that was read.
@@ -188,21 +237,41 @@ checked names would never have seen it; the port was in the output that was read
 **Symptom.** A helper in an embedded PowerShell worker returns nothing, and the file it was meant
 to read is gone afterwards. A logo animator defined `function RI { ... }` to read a round number
 from its `go` file and called `$g = RI`: every call deleted `go`, so it waited for rounds that
-kept vanishing.
+kept vanishing. A standalone helper that audited a game's mods read each file with
+`function rd($p)`: every call deleted the file it was given, and the mods' scripts, XML and
+config files were gone, past the Recycle Bin.
 
 **Cause.** PowerShell looks a bare name up as alias, then function, then cmdlet, then program
 (about_Command_Precedence, Microsoft Learn), so `RI` ran the built-in alias `ri`, Remove-Item.
-Windows PowerShell 5.1 ships 153 aliases; among them `ri`, `rd`, `rm`, `del`, `erase` and `rmdir`
-(Remove-Item), `r` (Invoke-History, which runs the previous command again), `sc` (Set-Content),
-`gc`, `gm`, `h` and `sl`. Defining a function with such a name is legal and silent.
+Windows PowerShell 5.1 starts with 151 aliases, `%` and `?` among them, and `ri`, `rd`, `rm`,
+`del`, `erase` and `rmdir` (Remove-Item), `r` (Invoke-History, which runs the previous command
+again), `sc` (Set-Content), `gc`, `gm`, `h` and `sl`. Modules add more as they load, and a script
+loads one with its first cmdlet: Microsoft.PowerShell.Utility (the first `Write-Output`,
+`Get-Date` or `Get-Alias`) adds `cfs` and `fhx`, so `(Get-Alias).Count` in a fresh session
+shows 153; Microsoft.PowerShell.Management (the first `Test-Path` or `Get-ChildItem`) adds `gcb`,
+`gin`, `gtz`, `scb` and `stz`, and the other in-box modules add 191, among them `gcim` and `rcim`
+(CimCmdlets) and `initialize-volume` (Format-Volume, Storage). A function named `gtz` ran until the
+first `Test-Path`; after it, `gtz` was Get-TimeZone (measured on 5.1.26100). Defining a function
+with such a name is legal and silent, and neither a scope (`function global:rd`) nor an assignment
+to `${function:rd}` gets past the alias.
 
-**Detection.** `extract_ps.py` reports `ps-alias-function` for a `function` or `filter` named like
-a built-in alias (`tests/psnames_regression.cmd`). A harness can parse the worker and ask
-`Get-Alias -Name` about every function name.
+**Detection.** `extract_ps.py` reports `ps-alias-function` for a `function`, `filter` or
+`workflow` definition (the body's `{` follows the name and its `$` parameters, so prose and
+another language's functions are not one), an assignment to `$function:` or a
+`Set-Item`/`New-Item` on a `function:` path, whose name is in `scripts/ps51_aliases.txt`, in a
+one-liner or a whole `.ps1` or `.psm1`, comments left out (`tests/psnames_regression.cmd`,
+`tests/ps1_regression.ps1`). The plugin's alias hook refuses such a definition before it is
+written: in a `.ps1`, `.psm1`, `.cmd` or `.bat` file, a PowerShell command, the part of a Bash
+command that reaches PowerShell, or an MCP tool that runs a command or writes a file
+(`tests/test_alias_guard.py`). A harness can parse the worker and ask `Get-Alias -Name` about
+every function name.
 
-**Fix.** Give helpers a prefix no alias uses (`AnRead`, `ToolWait`) and check a new name with
-`Get-Alias -Name X` in a `-NoProfile` session; `-NoProfile` on the worker keeps a user's own
-aliases out as well.
+**Fix.** Give helpers a prefix no alias uses (`AnRead`, `ToolWait`) or a Verb-Noun name no alias
+uses (`Read-ModFile`; some module aliases are Verb-Noun too, such as `Get-AppPackage`), and check
+a new name with `Get-Alias -Name X` in a `-NoProfile` session after importing the modules the
+script uses; `-NoProfile` on the worker keeps a user's own aliases out as well. A fixture that
+defines such a name on purpose carries `alias-shadow-ok` on the definition's line: the hook lets
+it through, and the analyzer still reports it.
 
 ---
 
@@ -238,9 +307,14 @@ Measured with `[Management.Automation.Language.Parser]::ParseInput` on 5.1.26100
 | `$x.M($a[(1), 2])` | `$x.M($a[@(1, 2)])` |
 
 Inside a method call's parentheses the comma is taken as the next argument before the index is
-closed. A worker that walks a `BufferCell[,]` or any 2-D array meets it on its first cell, and a
-`-Command` one-liner fails as a whole. Assign the cell to a variable first, or wrap the lookup in
-parentheses. `extract_ps.py` reports it as `ps-index-in-call`. PowerShell 7 was not checked.
+closed, so the parse fails and nothing in the worker or the `-Command` one-liner runs at all, not
+even the lines before the lookup (measured: a one-liner that began with `Write-Output before`
+printed only the parse errors and exited 1). A worker that walks a `BufferCell[,]` or any 2-D
+array this way never starts. Assign the cell to a variable first, or wrap the lookup in
+parentheses. `extract_ps.py` reports it as `ps-index-in-call`. PowerShell 7.4 and later parse the
+shape (read in the PowerShell source, `Parser.cs`, `ElementAccessRule`, not run; 7.0 to 7.3 reject
+it like 5.1), so a parse check under a current `pwsh` passes it: only the 5.1 parser
+(`Validate-Embedded.ps1` on Windows) or `ps-index-in-call` catches it.
 
 ---
 
@@ -256,8 +330,11 @@ on build 26100: `Out-File -FilePath` into a folder named `b [x1]` wrote nothing;
 -LiteralPath` wrote the file. Windows forbids `[ ]` in an account name, so a user-set `TEMP` or a
 working folder is where it comes from.
 
-**Detection.** Review rule, and an easy harness grep: `Out-File -FilePath` (or `-Path` on
-`Set-Content`, `Get-Content`, `Test-Path`) on a path from `TEMP`, the profile or the user.
+**Detection.** Review rule, and an easy harness grep: `Out-File -FilePath`, `-Path` on
+`Set-Content`, `Add-Content`, `Get-Content`, `Test-Path` or any other provider cmdlet, and in 5.1
+`-OutFile` on `Invoke-WebRequest` and `Invoke-RestMethod` (Microsoft Learn, Differences between
+Windows PowerShell 5.1 and PowerShell 7.x: only from 7.1 does `-OutFile` work like `-LiteralPath`),
+on a path from `TEMP`, the profile or the user.
 
 **Fix.** `Out-File -LiteralPath` (5.1 has it), or `[IO.File]::WriteAllLines` with an explicit
 encoding; `-LiteralPath` on every cmdlet that takes a path.
@@ -275,15 +352,23 @@ long path even when `TEMP` holds its 8.3 alias. Measured on build 26100, ANSI co
 `TMP` and `TEMP` under a folder named `Тест`: `Win32Exception: The filename, directory name, or volume
 label syntax is incorrect`. The same compile with `TMP` moved first worked.
 
-**Detection.** Review rule: every `Add-Type -TypeDefinition` in a worker.
+**Detection.** Review rule: every `Add-Type` in a worker that compiles source: `-TypeDefinition`,
+`-MemberDefinition` (the usual P/Invoke form) or `-Path` to a `.cs` file.
 
-**Fix.** Before the compile, test the temp path against the ANSI code page, and compile in a fresh
-folder under `%SystemRoot%\Temp`, for this process only, removed afterwards:
+**Fix.** Before the compile, test the temp path against the ANSI code page. When it fails, save
+`TMP` and `TEMP`, point both at a fresh folder under `%SystemRoot%\Temp` for this process only,
+compile, and then put the saved values back and remove the folder:
 
 ```powershell
-$nt=$null;if([Text.Encoding]::Default.GetString([Text.Encoding]::Default.GetBytes([IO.Path]::GetTempPath())) -ne [IO.Path]::GetTempPath()){$nt=$env:SystemRoot+'\Temp\tool_cs_'+[guid]::NewGuid().ToString('N');[void][IO.Directory]::CreateDirectory($nt);$env:TMP=$nt;$env:TEMP=$nt}
-try{ Add-Type -TypeDefinition $sig -Language CSharp }finally{ if($nt){ $env:TMP=$env:SystemRoot+'\Temp';$env:TEMP=$env:TMP; try{ [IO.Directory]::Delete($nt,$true) }catch{} } }
+$nt=$null;$oTmp=$env:TMP;$oTemp=$env:TEMP;if([Text.Encoding]::Default.GetString([Text.Encoding]::Default.GetBytes([IO.Path]::GetTempPath())) -ne [IO.Path]::GetTempPath()){$nt=$env:SystemRoot+'\Temp\tool_cs_'+[guid]::NewGuid().ToString('N');[void][IO.Directory]::CreateDirectory($nt);$env:TMP=$nt;$env:TEMP=$nt}
+try{ Add-Type -TypeDefinition $sig -Language CSharp }finally{ if($nt){ $env:TMP=$oTmp;$env:TEMP=$oTemp; try{ [IO.Directory]::Delete($nt,$true) }catch{} } }
 ```
+
+The test is for 5.1, whose `Add-Type` compiles through the .NET Framework CodeDom (Microsoft
+Learn, Add-Type, 5.1 version). In PowerShell 7 `[Text.Encoding]::Default` is always UTF-8
+(Microsoft Learn, Encoding.Default), so the test never fires there, which does no harm: 7's
+`Add-Type` has no CodeDom parameters and compiles in memory (read in the PowerShell source, not
+run).
 
 Point `TMP` away before the folder goes. The first Storage-module cmdlet a worker runs later
 (`Get-Partition`, `Get-PhysicalDisk`, `Get-Disk`, `Get-Volume`) re-creates a missing `TMP` folder,
@@ -333,17 +418,22 @@ if ([int]::TryParse([string]$env:TOOL_WR_AGE, [ref]$n) -and $n -ge 0 -and $n -le
 ```
 
 A successful parse of `0` still sets the floor to 0. That is a real zero, and it is allowed.
-A failed parse is not. This is the out-parameter of `TryParse`. A cast, `[int]$x`, throws on
-junk instead, which is a different failure.
+A failed parse is not. This is the out-parameter of `TryParse`; in 5.1 its `[ref]` variable must
+exist before the call (`$n = 0` above), or the call throws *[ref] cannot be applied to a variable
+that does not exist.* A cast is no safer: `[int]$x` throws on junk text, but turns an empty or
+unset value into 0 without a word, the same 0 a failed parse leaves (measured on 5.1.26100).
 
 ---
 
 ## 110. A batch's `powershell` is 5.1: PowerShell 7 operators and `Join-String` fail there
 
 **Symptom.** A one-liner that works in a PowerShell 7 window, or passes `Validate-Embedded.ps1`
-under `pwsh` in a Linux sandbox, fails as a whole when the batch runs it: *Unexpected token '??'
-in expression or statement*, *The token '&&' is not a valid statement separator in this version*,
-or *The term 'Join-String' is not recognized*. Nothing after the error runs.
+under `pwsh` in a Linux sandbox, fails when the batch runs it. With a PowerShell 7 operator it
+fails as a whole, *Unexpected token '??' in expression or statement* or *The token '&&' is not a
+valid statement separator in this version*: nothing runs, not even the statements before it, and
+the exit code is 1. `Join-String` fails only its own statement (*The term 'Join-String' is not
+recognized ...*): the rest of the line runs, and the exit code follows the last statement, 0 when
+that one succeeded (measured on 5.1.26100).
 
 **Cause.** `powershell` (`powershell.exe`) is Windows PowerShell 5.1, the one every Windows ships;
 `pwsh` is PowerShell 7, a separate install. The ternary `? :`, `??`, `??=` and the pipeline chain
@@ -363,28 +453,47 @@ tool):
 | `$m = $ok ? 'yes' : 'no'` | `$m = if ($ok) { 'yes' } else { 'no' }` |
 | `Get-Item $p && Write-Output ok` | `Get-Item $p; if ($?) { Write-Output ok }` |
 | `Remove-Item $f \|\| exit 1` | `Remove-Item $f; if (-not $?) { exit 1 }` |
-| `adb devices && Write-Output ok` (a native tool) | `adb devices; if ($LASTEXITCODE -eq 0) { Write-Output ok }` |
-| `reg query $k \|\| exit 1` (a native tool) | `reg query $k; if ($LASTEXITCODE -ne 0) { exit 1 }` |
+| `adb devices && Write-Output ok` (a native tool) | `$global:LASTEXITCODE = $null; adb devices; if ($LASTEXITCODE -eq 0) { Write-Output ok }` |
+| `reg query $k \|\| exit 1` (a native tool) | `$global:LASTEXITCODE = $null; reg query $k; if ($LASTEXITCODE -ne 0) { exit 1 }` |
 | `1..3 \| Join-String -Separator ','` | `(1..3) -join ','` |
 
-After a cmdlet `$?` is the test; after a native tool it is `$LASTEXITCODE`. In 5.1 `$?` also
-turns false when the tool wrote to a stderr redirected inside PowerShell, even on exit 0, so
-`tool 2>&1; if ($?) { b }` skips `b` after a success (measured; pitfall 111). `extract_ps.py` reports all six as `ps-not-in-51` in a one-liner
+The `if` forms match the PowerShell 7 operators for scalar values. Use them as the right side of
+an assignment, as in the table; inside an argument or a larger expression wrap them in `$( )`,
+because `(if ...)` parses in 5.1 and fails only when it runs, with *The term 'if' is not
+recognized*. The `if` form also unrolls a collection: a one-element array comes back as its
+element and an empty one as `$null` (measured on 5.1.26100), where `??` returns its left-hand
+operand as it is (Microsoft Learn, about_Operators); write `, $a` in the branch to keep an array.
+
+After a cmdlet `$?` is the test; after a native tool it is `$LASTEXITCODE`. A tool that is not
+found does not set `$LASTEXITCODE` at all, so the test reads the previous tool's code (measured:
+0 after an earlier `cmd /d /c exit 0`, and the success branch ran). The native rows therefore
+clear it first, through `$global:`: a plain `$LASTEXITCODE = $null` inside a function makes a
+local copy that hides the tool's code (measured). Under `Stop` a missing command throws instead.
+In 5.1 `$?` also turns false when the tool wrote to a stderr redirected inside PowerShell, even
+on exit 0, so `tool 2>&1; if ($?) { b }` skips `b` after a success (measured; pitfall 111).
+`extract_ps.py` reports all six as `ps-not-in-51` in a one-liner
 started with `powershell`, never `pwsh` (a batch that calls `pwsh` has 7). It reads code only:
 text in quotes and comments, the `?` alias of `Where-Object`, `$?` and wildcard arguments such as
 `-Filter ??` stay clean. On Windows `Validate-Embedded.ps1` parses with 5.1 and rejects the
-operators as well; `Join-String` gets past every parse check.
+operators as well; `Join-String` gets past every parse check. `ps-not-in-51` also reports the
+other 6/7-only syntax, commands, parameters, types, literals and .NET members, and
+`ps-51-differs` code that 5.1 runs but runs differently; `references/ps51-vs-ps7.md` in the
+`embedded-powershell` skill lists each with its 5.1 form.
 
 ---
 
 ## 111. In Windows PowerShell 5.1 a native tool's redirected stderr is an error
 
 **Symptom.** A worker started with `$ErrorActionPreference='Stop'` (pitfall 57) ends in its `catch`
-although the tool it ran succeeded: adb, reg or netsh printed one warning to stderr, and that call
-had `2>$null` or `2>&1`. Without `Stop` the same call leaves `$?` false on exit 0, so an `if ($?)`
-after it takes the failure branch. A merged capture saved with `Out-String` holds, for each
-warning line, an error block instead of the line: `tool : warn`, the script position, the
-`CategoryInfo` and `FullyQualifiedErrorId : NativeCommandError`.
+at the first line adb, reg or netsh writes to stderr, when that call has `2>$null` or `2>&1`: one
+warning from a call that would have succeeded is enough. When PowerShell reads the tool's output
+(`$o = tool 2>&1`, `$null = tool 2>$null`, `| Out-Null`, `>$null`), the throw stops the tool at that
+line or soon after and `$LASTEXITCODE` reads -1, so its work may be cut short; a bare `tool 2>$null`
+or `tool 2>&1` runs to its end, and `catch` then sees the tool's own exit code (both measured). The
+batch reports a failure either way. Without `Stop` the same call leaves `$?` false on exit 0, so an
+`if ($?)` after it takes the failure branch. A merged capture saved with `Out-String` turns the
+first stderr line into an error block (`tool : warn`, the script position, the `CategoryInfo` and
+`FullyQualifiedErrorId : NativeCommandError`) and holds the later stderr lines as bare text.
 
 **Cause.** Windows PowerShell 5.1 turns every stderr line of a native command into an
 `ErrorRecord` as soon as that stderr is redirected inside PowerShell. Measured on 5.1.26100 with a
@@ -397,7 +506,9 @@ tool that prints `out`, then `warn` to stderr, and exits 0:
 | `tool 2>$null` | False | throws `RemoteException: warn` |
 | `tool 2>&1 \| Out-String` | - | throws |
 
-`$LASTEXITCODE` was right in every row. PowerShell 7.2 changed this (Microsoft Learn,
+Without `Stop`, `$LASTEXITCODE` was right in every row (under `Stop` the throw ends the pipeline,
+which stops a tool whose output PowerShell reads, and `$LASTEXITCODE` then reads -1, as the symptom
+says). PowerShell 7.2 changed this (Microsoft Learn,
 about_Preference_Variables: redirected native stderr no longer goes into `$Error` or follows
 `$ErrorActionPreference`; in 7 `$?` follows only the exit code), so a worker tried under `pwsh` 7
 passes and the batch's `powershell` 5.1 fails, the same split as pitfall 110.
@@ -414,8 +525,157 @@ native tool by its exit code. Each form was measured on 5.1.26100 under `Stop`:
 - Or scope `Stop` to the reads: run the worker under `SilentlyContinue` and put
   `-ErrorAction Stop` on each read that must stop it. A tweaker's restore worker does exactly this
   with `reg ... 2>$null` and a `$LASTEXITCODE` check.
-- After a native tool test `$LASTEXITCODE -eq 0`, never `$?` (pitfall 110's `&&` and `||` rows).
+- After a native tool test `$LASTEXITCODE -eq 0`, never `$?` (pitfall 110's `&&` and `||` rows),
+  and make sure the tool ran: a command that is not found leaves the previous `$LASTEXITCODE`, so
+  set `$global:LASTEXITCODE = $null` before the call, or run under `Stop`, where a missing command
+  throws.
 - Before a merged capture goes into a file, make each item text: `$o | ForEach-Object { "$_" }`
   gives `out` and `warn`, where `Out-String` gives the error block.
+
+---
+
+## 112. In Windows PowerShell 5.1 `Invoke-WebRequest` asks a question unless `-UseBasicParsing` is given
+
+**Symptom.** A worker that reads a page, a version file or an API answer with `Invoke-WebRequest`
+stops working once the PC has the December 2025 updates. Started hidden or minimized, it never
+returns, and the batch waits on `start "" /min /wait` (pitfall 45). Started with `-NonInteractive`,
+it fails on every run with *Windows PowerShell is in NonInteractive mode. Read and Prompt
+functionality is not available.* In a visible window it shows *Security Warning: Script Execution
+Risk* and waits for an answer; Enter, the default answer, cancels the call (KB5074596). The same
+line passes a test under PowerShell 7.
+
+**Cause.** Since the December 9, 2025 update for CVE-2025-54100, Windows PowerShell 5.1's
+`Invoke-WebRequest` asks that question before it parses a page, and only `-UseBasicParsing` avoids
+it (Microsoft Learn, Invoke-WebRequest, 5.1 version; KB5074596 adds that an automated script can
+hang there waiting for input). In 5.1 `curl` and `wget` are aliases of `Invoke-WebRequest` (the
+same page, and `Get-Alias` on 5.1.26100), so `curl $u` asks as well, and curl's own options do not
+bind: `curl -sSL -o NUL $u` failed with *A parameter cannot be found that matches parameter name
+'sSL'.* PowerShell 6 and later parse basically only and never ask, and the cmdlet's one alias there
+is `iwr` (the 7.6 version of the page), so `curl` runs `curl.exe`: a test under `pwsh` passes both
+lines.
+
+Measured on 5.1.26100 under `-NonInteractive`, on a local `file:///` URI: without the switch the
+call threw the error above, which reached `catch` without `Stop`; with `-UseBasicParsing` it
+returned the file; `curl $u` threw the same error; `Invoke-RestMethod` on the same URI did not ask.
+The question comes when the response is parsed: `(Invoke-WebRequest $u).Content` and
+`-OutFile` with `-PassThru` asked, while `-OutFile` alone saved the file without asking. The 5.1
+page names no such exception, and the KB asks for the switch on every call. The hang in a hidden
+window is the KB's statement; it was not run here.
+
+**Detection.** `extract_ps.py` reports `ps-51-differs` for `Invoke-WebRequest` or `iwr` without
+`-UseBasicParsing` unless `-OutFile` alone takes the response, and for every `curl` or `wget`, in a
+one-liner started with `powershell` (never `pwsh`) and in a `.ps1` or `.psm1` without
+`#Requires -Version 6` or later or `#Requires -PSEdition Core`. Review rule beside it: a PowerShell
+child started hidden or minimized without `-NonInteractive` (pitfall 45).
+
+**Fix.** Pass `-UseBasicParsing` on every call, which PowerShell 7 accepts as well; write
+`curl.exe` in full where curl's own options are meant; and start every hidden worker with
+`-NonInteractive`, so a question that is left becomes an error and the worker exits 1 instead of
+waiting (pitfall 57 shows the `start` line, pitfall 9 a whole download):
+
+```powershell
+# before: asks in 5.1 (an error under -NonInteractive, a hang in a hidden window); -sSL does not bind
+$j = (Invoke-WebRequest $env:TOOL_API).Content | ConvertFrom-Json
+curl -sSL -o $env:TOOL_OUT $env:TOOL_URL
+
+# after
+$j = (Invoke-WebRequest -UseBasicParsing -Uri $env:TOOL_API).Content | ConvertFrom-Json
+curl.exe -sSL -o $env:TOOL_OUT $env:TOOL_URL
+```
+
+---
+
+## 113. In Windows PowerShell 5.1 a native tool's binary stdout is turned into text
+
+**Symptom.** A file that a worker saves from a native tool's standard output is broken:
+`adb exec-out screencap -p > shot.png` or `curl.exe -sSL $u > tool.zip` inside a `powershell`
+worker leaves a file that is not the picture or the archive the tool sent, and so does capturing the
+output in a variable to write it out later. Under PowerShell 7.4 and later the same `>` line keeps
+the bytes, so a test under a current `pwsh` passes it.
+
+**Cause.** Before 7.4, PowerShell converts a native program's standard output into .NET strings
+when it captures, pipes or redirects it, and the conversion corrupts binary data (Microsoft Learn,
+about_Pipelines, "Using native commands in the pipeline"); in 5.1 `>` then writes those strings as
+UTF-16LE text (about_Character_Encoding, pitfall 46). Measured on 5.1.26100:
+`$o = & cmd.exe /d /c type C:\Windows\System32\sort.exe` gave 231 strings, and those strings,
+encoded back with the console's output code page (437 in that run) and CR LF line ends, came to
+49,357 bytes against the file's 49,152, with a different hash: nothing rebuilds the original from
+them. PowerShell 7.4 and later keep the bytes when the output is redirected to a file or piped into
+another native program, though not once stderr is merged into it (`2>&1`), says the same page; a
+capture into a variable is not part of that change.
+
+**Detection.** Review rule: in a worker or a `-Command` one-liner, a native program whose standard
+output is binary (`adb exec-out`, `curl.exe` without `-o`, an archiver or encoder writing to its
+standard output, `type` of a binary file) captured in a variable, piped, or redirected with `>`. No
+parse check sees it.
+
+**Fix.** Keep the bytes away from PowerShell. Let the tool write the file itself:
+`curl.exe -sSL -o $f $u`, or on a phone `adb shell screencap -p /sdcard/shot.png`, then
+`adb pull /sdcard/shot.png $f`, and remove the copy on the phone afterwards. Or redirect in cmd,
+which opens the file and hands it to the tool as its output: from a worker as
+`cmd /d /c "adb exec-out screencap -p > shot.png"`, or, simpler, in the batch itself. A worker that
+needs the bytes then reads the file with `[IO.File]::ReadAllBytes`.
+
+```bat
+rem before: the PNG goes through PowerShell 5.1's strings and lands as UTF-16 text
+powershell -NoProfile -NonInteractive -Command "adb exec-out screencap -p > $env:TOOL_SHOT"
+
+rem after: cmd opens the file and hands it to adb as its output
+adb exec-out screencap -p > "%TOOL_SHOT%"
+```
+
+---
+
+## 114. A batch started from PowerShell 7 hands 7's module path to `powershell`, and 5.1's cmdlets fail to load
+
+**Symptom.** A batch tool works from Explorer and from a cmd window, but started from a PowerShell 7
+prompt, from a harness or driver running under `pwsh`, or from an agent's shell that is `pwsh`, its
+`powershell` one-liners fail on cmdlets as common as `Get-Date`: *The 'Get-Date' command was found
+in the module 'Microsoft.PowerShell.Utility', but the module could not be loaded.*
+(`CommandNotFoundException`). The batch need not notice: a one-liner's exit code follows its last
+statement (pitfall 110), so one whose last statement needs no such module still exits 0, and a
+batch that gates only on the exit code takes the missing answer for a result.
+
+**Cause.** PowerShell 7 puts its own module folders first in `PSModulePath` and takes them out
+again only for a `powershell.exe` it starts directly. A `cmd.exe` it starts, which is what runs a
+batch, inherits the unmodified value and hands it on, so Windows PowerShell 5.1 resolves module
+names that both versions ship, such as Microsoft.PowerShell.Utility, to 7's copies, which it cannot
+load: module autoloading breaks, and the cmdlets of those modules fail with
+`CommandNotFoundException` (Microsoft Learn, about_PSModulePath, "Starting Windows PowerShell from
+PowerShell 7").
+
+PowerShell 7 itself was not run here. The 5.1 side was reproduced on 5.1.26100 with a stand-in: a
+`Microsoft.PowerShell.Utility` folder whose manifest is built like 7's (the Core edition, a .NET
+Core DLL as its nested module), first in the `PSModulePath` that `cmd /d /s /c` handed to
+`powershell -NoProfile -NonInteractive -Command`. `Get-Date -Format yyyy` failed as above and
+exited 1, a `try{...}catch{exit 1}` worker under `Stop` exited 1, and
+`Get-Date -Format yyyy; 'done'` printed the error and `done` and exited 0.
+
+**Detection.** Review rule: a batch that calls `powershell` without clearing `PSModulePath` first,
+when it may be started from PowerShell 7; and a runner under `pwsh` that starts `cmd` with its own
+environment. No static check sees it: the batch is the same either way, and the shell it is started
+from decides. When one-liners fail with `CommandNotFoundException` on a built-in cmdlet, print the
+variable in the batch with `set PSModulePath`: 7's folders, such as `Documents\PowerShell\Modules`,
+stand before the `WindowsPowerShell` ones.
+
+**Fix.** Clear the variable in the batch before its first `powershell` call, after `setlocal` so the
+change stays in the batch's own environment:
+
+```bat
+setlocal
+rem from PowerShell 7, cmd hands 7's module folders on; with the variable cleared, 5.1 builds its own
+set "PSModulePath="
+```
+
+Windows PowerShell then builds its default value at startup from the CurrentUser, AllUsers and
+`$PSHOME` module paths (Microsoft Learn, about_PSModulePath). Measured with the stand-in first:
+after `set "PSModulePath="`, `Get-Date -Format yyyy` printed the year, and the rebuilt value held
+`Documents\WindowsPowerShell\Modules`, `Program Files\WindowsPowerShell\Modules` and
+`System32\WindowsPowerShell\v1.0\Modules`. A folder that only the inherited value named is no
+longer searched (a user-level `PSModulePath` is still used as defined, the same page), so a worker
+that needs a module from one imports it by its full path. A runner removes the
+variable from the child's environment instead: `$psi.EnvironmentVariables.Remove('PSModulePath')`
+next to its PATH line (pitfall 73), or in PowerShell 7.4 and later
+`Start-Process -Environment @{ PSModulePath = $null }` (the same page).
 
 ---

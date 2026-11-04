@@ -32,10 +32,25 @@ existence check so a stale file can't masquerade as success:
 
 ```bat
 del /q "%out%" 2>nul
-powershell -NoProfile -Command "$ErrorActionPreference='Stop'; try { Invoke-WebRequest -Uri $env:URL -OutFile $env:OUT } catch { exit 1 }"
+powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; try { Invoke-WebRequest -UseBasicParsing -Uri $env:URL -OutFile $env:OUT } catch { exit 1 }"
 if errorlevel 1 ( echo download failed & goto :cleanup )
 if not exist "%out%" ( echo download failed & goto :cleanup )
 ```
+
+The worker is written for Windows PowerShell 5.1, the batch's `powershell`
+(pitfall 110). Its `-UseBasicParsing` belongs there: Microsoft Learn's 5.1
+`Invoke-WebRequest` page says the switch is needed where Internet Explorer is
+not installed, and that since the December 9, 2025 update for CVE-2025-54100
+the cmdlet asks a script-execution-risk confirmation that only this switch
+avoids (pitfall 112). An `-OutFile` download alone did not ask when measured,
+but the same call with `-PassThru`, or one whose response the worker reads, did,
+so the switch stays on every call. PowerShell 7 accepts the switch and ignores it; since 6.0
+the cmdlet does basic parsing only. `-NonInteractive` turns any prompt that is
+left into an error, so the worker exits 1 instead of waiting for an answer
+(pitfall 45). And `%out%` must not hold `[` or `]`: 5.1 resolves `-OutFile` as
+a wildcard path, the trap of pitfall 87. Only PowerShell 7.1 made it work like
+`-LiteralPath` (Microsoft Learn, *Differences between Windows PowerShell 5.1
+and PowerShell 7.x*).
 
 ---
 
@@ -470,7 +485,7 @@ Hash the raw value, not the displayed text (pitfall 12):
 
 ```powershell
 $sg = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::Unicode.GetBytes([string]$raw))).Replace('-','')
-if ($mode -eq 'list') { $sg | Out-File $env:W_SIG -Encoding ASCII; ...; exit 0 }
+if ($mode -eq 'list') { $sg | Out-File -LiteralPath $env:W_SIG -Encoding ASCII; ...; exit 0 }
 if (-not $env:W_SIG_IN -or $env:W_SIG_IN -ne $sg) { exit 3 }   # changed, or no fingerprint: refuse
 ```
 

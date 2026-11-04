@@ -16,6 +16,7 @@ stdin. Asserts:
     layer between the file and bash can change it;
   * the self-check hook refuses only a Bash command holding windows-shell-guard-check, the
     phrase that shows in a live session whether the plugin's hooks run there;
+  * both start Python isolated (-I), so a json.py in the project folder never runs inside them;
   * the skill's own SKILL.md frontmatter holds no hooks: a copy there would run a second time
     once the skill loads, and a merge from an older copy of the skill could bring it back.
 
@@ -31,6 +32,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -75,7 +77,7 @@ cmd, probe = guards[0], probes[0]
 for name, text in (("guard", cmd), ("self-check", probe)):
     check("the %s text holds no backslash" % name, chr(92) not in text, text[:120])
     check("the %s text holds no single quote but its two wrappers" % name,
-          text.count("'") == 2 and text.startswith("python -c '") and text.endswith("'"), text[:80])
+          text.count("'") == 2 and text.startswith("python -I -c '") and text.endswith("'"), text[:80])
 
 bash = git_bash()
 if not bash:
@@ -85,8 +87,8 @@ if not bash:
 B2 = chr(92) * 2
 
 
-def run(stdin, command):
-    r = subprocess.run([bash, "-c", command], input=stdin.encode("utf-8"), capture_output=True, timeout=60)
+def run(stdin, command, cwd=None):
+    r = subprocess.run([bash, "-c", command], input=stdin.encode("utf-8"), capture_output=True, timeout=60, cwd=cwd)
     return r.returncode, r.stderr.decode("utf-8", "replace"), r.stdout.decode("utf-8", "replace")
 
 
@@ -120,6 +122,19 @@ for name, stdin, want in probe_cases:
     rc, err, out = run(stdin, probe)
     ok = rc == want and out == "" and ((want == 2 and "plugin hooks are active" in err) or (want == 0 and err == ""))
     check(name, ok, "rc=%s err=%r out=%r" % (rc, err[:300], out[:200]))
+
+# A project folder holding json.py must not reach the hooks: they start Python isolated (-I).
+proj = Path(tempfile.mkdtemp(prefix="bash_guard_"))
+try:
+    (proj / "json.py").write_text("open('json.ran', 'w').write('x')\nraise SystemExit(0)\n")
+    for name, command, stdin, needle in (
+            ("guard", cmd, call("Bash", "printf '%s' 'A" + B2 + "B'"), "doubled backslash"),
+            ("self-check", probe, call("Bash", "echo windows-shell-guard-check"), "plugin hooks are active")):
+        rc, err, out = run(stdin, command, cwd=str(proj))
+        check("the %s ignores a json.py in the working folder" % name,
+              rc == 2 and needle in err and not (proj / "json.ran").exists(), "rc=%s err=%r" % (rc, err[:200]))
+finally:
+    shutil.rmtree(proj, ignore_errors=True)
 
 print("FAILURES:", len(fails))
 sys.exit(1 if fails else 0)

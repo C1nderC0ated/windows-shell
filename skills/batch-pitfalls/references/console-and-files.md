@@ -93,7 +93,10 @@ folder name, the letters can be lost on the way in, and not at display:
   437 comes back as mojibake instead.
 
 Switch the console to UTF-8 only around the read, and put the saved code page back afterwards.
-Workers write UTF-8 without a BOM: a BOM glues itself to the first field. Displaying is the easy
+Workers write UTF-8 without a BOM: a BOM glues itself to the first field. In Windows PowerShell
+5.1 `-Encoding UTF8` writes one (`Out-File`, `Set-Content`), so write with `[IO.File]::WriteAllText`
+or `WriteAllLines` and `(New-Object System.Text.UTF8Encoding($false))` (pitfall 46); `pwsh` 7's
+`utf8` has no BOM, so a test under 7 does not show the problem. Displaying is the easy
 part: cmd writes the console in UTF-16, so `echo !name!` shows the letters under any code page.
 Measured in the classic console and in Windows Terminal. `type` of a UTF-8 file is the exception
 and needs 65001 while it runs.
@@ -438,9 +441,11 @@ when `sort` fails. To test it, hand the folder name to the script through the en
 
 ## 89. `for /f` reads a UTF-16 file as nothing, and a UTF-8 BOM sticks to the first token
 
-**Symptom.** A settings file saved by PowerShell's `>` (UTF-16 LE with a BOM) reads as empty, and
-the script says the file has no valid lines. One saved as UTF-8 with a BOM loses its first
-directive as an "unknown key" that prints with three odd characters in front.
+**Symptom.** A settings file saved by Windows PowerShell 5.1's `>` (UTF-16 LE with a BOM) reads as
+empty, and the script says the file has no valid lines. One saved as UTF-8 with a BOM loses its
+first directive as an "unknown key" that prints with three odd characters in front. PowerShell 7's
+`>` writes UTF-8 without a BOM (Microsoft Learn, about_Character_Encoding), so a test file made
+there shows neither problem.
 
 **Cause.** `for /f` over a file reads bytes in the console code page: UTF-16's zero bytes cut every
 line, and a UTF-8 BOM (`EF BB BF`) is three characters in an OEM or ANSI code page, one on a UTF-8
