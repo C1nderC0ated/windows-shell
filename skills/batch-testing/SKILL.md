@@ -38,13 +38,23 @@ converges on these patterns:
   routine's comment names the cmdlet. The same bites `IndexOf(a) -lt IndexOf(b)` ordering
   checks, more confusingly: a comment mentioning the command hands you the comment's index,
   and the test fails on correct code - a routine explaining *why it avoids* something is the
-  classic case. Strip comments and echoes first, for matching and for positions alike:
+  classic case. Strip echoes and plain comments first, for matching and for positions alike:
 
   ```powershell
-  $code = @($body | Where-Object { $_.Trim() -notmatch '^(?i)(echo|rem)\b' }) -join "`n"
+  # a plain comment: rem, a blank, a first word without " ^ % or /?, no caret at the end; any other rem is code
+  $PlainRem = '^(?i)(?!.*\^$)rem[ \t](?>[ \t,;=]*)(?:[^ \t,;=&|<>"^%/]|/(?!\?))*(?:[ \t,;=&|<>]|$)'
+  $code = @($body | Where-Object { $_.Trim() -notmatch '^(?i)echo\b' -and $_.Trim() -notmatch $PlainRem }) -join "`n"
   ```
 
-  A prose-satisfied positive assertion is green forever and guards nothing.
+  A prose-satisfied positive assertion is green forever and guards nothing. Strip only plain
+  comments: when `rem`'s first word holds an unquoted `/?`, cmd runs what follows `&` on the
+  line, so a filter that drops every line starting with `rem` hides `rem x/? & reg add ...` from
+  a `-notmatch` (pitfall 54). The driver runner uses the same pattern. This filter reads lines,
+  not statements: `echo x ^` above `rem & reg add ...` runs reg add while both lines are
+  stripped, and `echo.x\..\x.cmd` runs `x.cmd`. So a `-notmatch` safety check joins what cmd
+  joins and keeps an echo that chains (`&`, `|` or `)` outside quotes and `^` pairs) or whose
+  word holds a `\` or `/`, as the runner does
+  ([references/driver-harness.md](references/driver-harness.md)).
 - **A declaration is not a call.** `-match 'DeviceIoControl'` passes while the extern
   signature exists, even if nothing invokes it - the P/Invoke block names every API it
   imports (same for `SendMessageTimeout`, `RmGetList`). Assert the invocation form
@@ -62,11 +72,11 @@ converges on these patterns:
   refusal is deleted: the screen says "aborting" and the overwrite runs anyway. One audit
   found 18 tests in a mature harness passing that way, among them a drive-root refusal in
   front of `del /s`, two no-backup aborts and a critical-process block. Assert that the
-  block holds its exit, on code lines only:
+  block holds its exit, on code lines only (`$PlainRem` as above):
 
   ```powershell
   function Test-BlockExit([string[]]$Lines, [string]$Open, [string]$Exit) {
-      $c = @($Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -notmatch '^(?i)(rem|echo)\b' })
+      $c = @($Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -notmatch '^(?i)echo\b' -and $_ -notmatch $PlainRem })
       $n = 0
       for ($i = 0; $i -lt $c.Count; $i++) { if ($c[$i] -notmatch $Open) { continue }; $n++; $ok = $false
           for ($j = $i + 1; $j -lt $c.Count -and $c[$j] -ne ')'; $j++) { if ($c[$j] -match $Exit) { $ok = $true } }
@@ -74,6 +84,22 @@ converges on these patterns:
       return $n   # how many such blocks, all with their exit
   }
   ```
+- **Read lines the way cmd reads them.** A raw-line check misjudges cmd. A caret at a line's end
+  joins the next line, so `if defined X ^` above `goto :eof` is one conditional jump. cmd runs
+  `call:Label` and `goto:Label`, so a line-anchored `^call :Label` misses a call behind `if`,
+  after `&`, on the same line as a `(`, and one written without the space. A check that reads
+  one label's body misses a line moved into a routine that label calls: follow the calls. So
+  join caret continuations, split at `&`, `&&`, `|` and `||` (a redirect such as `2>&1` is a
+  token of its own), track `( )` blocks, drop echo text and plain comments, and read the file one
+  character per byte, split at LF. A key-wait guard over embedded PowerShell must also match
+  `$Host.UI.RawUI.ReadKey`, `[System.Console]::ReadKey` and `pause`. In PowerShell's syntax
+  tree, `$local:x`, `$script:x`, `$global:x`, `$private:x` and `$variable:x` are the same
+  variable as `$x` at the top of a `powershell -Command` payload, yet each has its own
+  `UserPath`, and `VariablePath.UnqualifiedPath` is not public in 5.1 (it reads `$null`).
+  Compare `UserPath` with those prefixes removed where `IsVariable` is true (measured on
+  5.1.26100). A method looked up by a computed name, such as
+  `GetMethod('SetConsoleCtrl'+'Handler')`, passes any name search: pin the whole text, or a
+  hash, of a payload that must stay as measured.
 - **Helpers that `return ,$array` do not survive a pipeline - assign first, always.** The
   comma operator defeats unrolling, so any pipeline fed by the call itself receives the
   array as **one object**. A `Where-Object` then passes or drops the whole array at once, so a
@@ -125,7 +151,8 @@ converges on these patterns:
   loose one lets `... & dism` through); `echo` lines that chain nothing are exempt. Read the
   child's output asynchronously or its timeout never fires. Assert every stub substitution
   applied before the run, and where a driver answers a `set /p`, print a marker in its place
-  and answer Enter, a stray key and a lower-case `y` too. Runner, rules and cases:
+  and answer Enter, a stray key and a lower-case `y` too. Runner, rules and cases, and the
+  rules for tests that drive a program in a real console:
   [references/driver-harness.md](references/driver-harness.md).
 - **One `[PASS]`/`[FAIL]` line per test, exit code 0/1**, so the harness drops into any CI
   or pre-ship check.
@@ -181,6 +208,56 @@ validated. Four ways a mutation lies:
   both ways, deleted and always on. A too-narrow mutation is your bug; a too-weak assertion is
   the test's. Decide which before touching anything.
 
+**A copy that fails has not yet proved the test.** Judge each broken copy with more verdicts than
+killed and survived, and never count as proved a failure that wrote no failure line (a compile
+error, a host that did not start, a timeout, a cut-off run):
+
+| Verdict | When |
+|---|---|
+| VOID | the test also fails on the unedited base. Run every test a copy is judged on against the base first, as many times as the most-repeated copy |
+| PROVED | the run fails with the test's whole expected message, anchored at both ends, at the expected step |
+| WRONG REASON | the run fails with another message. Refuse expects such as `.` or `.*`, and write a fragment expect out as the whole message |
+| CONTROL BROKEN | the same copy fails a run its change must leave alone. A copy that breaks more than its rule can fail the named test with the very message expected, and only a control run shows it |
+| NOT BUILT | the copy does not compile. Build every copy before any run, and report these apart |
+| SURVIVED | the run passes: the test misses the change |
+
+A test that fails only on its static text pin has not shown that it catches the behaviour: give
+each such copy a twin with that one assertion turned into a no-op, so the run case must fail on
+its own. A partial run (some copies, one host, no base) exits non-zero, and so does a wrapper that
+runs several suites unless it wrote its own pass stamp. Windows PowerShell 5.1's `Add-Type` stops
+on the compiler warning CS0162 as on an error (*Warning as Error: Unreachable code detected*), so a
+C# mutant whose constant condition leaves code unreachable (`if (true) return 1; return 2;`,
+`if (false) { ... }`, a `const bool`) never builds and fails every run for that unrelated reason.
+Write the condition with a variable (`bool classic = false;`), which builds. `-IgnoreWarnings`
+builds it too, but a copy must compile the way the product loads it (measured on 5.1.26100).
+
+**Build and hold the copies by machine.** Hash the source tree and snapshot it. Make every copy
+from the snapshot by exact-once replacement that refuses an old text found 0 or 2+ times, an edit
+that changes nothing, a lone CR in the old or new text, line-end counts that do not add up, and an
+edit to a file no run of that copy reads (`crlf_edit.py replace` refuses the first two, and an edit
+that adds lone LF endings to a CRLF file). Write each copy's diff from its built bytes. Hold every
+built copy read-only for the run (open it with `FileShare.Read`, so another process can read it
+but a write, delete or rename fails), hash it before and after each attempt, and at the end hash
+and list the source tree again: void the result if anything changed, appeared or vanished. Lock
+the run's tag, so a second run cannot delete a live one. Measured in dry runs of such a runner
+(Windows PowerShell 5.1): before the hold, a watcher wrote the named change into a comment-only
+copy during the base run and every copy came out proved; an old text ending in a lone CR left a
+bare LF in a CRLF file, and the diff hid it; a file added under the tree mid-run went unnoticed
+until the tree was listed again; and a second run with the same tag deleted a live run's folder.
+
+**A pass counts only for the bytes it ran on.** Two delegated full passes had ended 17 s before
+the helper source's last write and 1 s after the main script's (measured against the files' write
+times). Stamp every run with SHA-256 hashes of the files under test and of the test tools, taken
+before and after it, and accept a pass only when both match the bytes you claim. Run a frozen copy
+(a branchless commit, or a `git archive` export) that edits cannot reach mid-run, and port
+test-tool fixes to every branch's copy of the tools. After the last edit, run the whole suite once
+more: a full run whose one failure was fixed and then rerun alone is not a clean run of the
+shipped bytes. Prove a mechanical mass edit from the diff: inventory the sites by machine first,
+pair each removed line of `git diff -U0` with its replacement byte for byte, list the intended
+exceptions, and confirm with `--numstat` that the only other additions are the new routine. Keep
+run evidence and hashes in a durable folder, not `%TEMP%`: run folders and frozen copies there
+vanished across a reboot.
+
 **Measure cmd behaviour in cmd, and check the probe before believing it.** Several catalog
 entries exist because a confident belief was wrong, so settle a doubt with a two-line probe
 - and know how a probe lies:
@@ -233,6 +310,16 @@ entries exist because a confident belief was wrong, so settle a doubt with a two
   for a folder, on a path with no trailing backslash (pitfall 60 has the code). It bit again in
   code, not a probe: a folder check written as `if exist "!p!\"` failed its own sandboxed test.
 
+  A coding agent's write-restricted sandbox can also run commands as another user. One ran them
+  as a separate non-administrator account that could write in the worktree and `%TEMP%` and was
+  restricted in file deletes and some child processes: ten tests that execute code failed there
+  before any change, the same ten on two dates, while a test that compiles C# passed. Recorded there
+  too, without logs: WMI queries and `taskkill` answered *Access denied* while `Stop-Process`
+  worked, and a self-elevating script asked Windows to elevate. Record which tests fail inside
+  such a sandbox on the untouched code and count only new failures as yours, let test tooling
+  fall back from `taskkill` to `Stop-Process`, never start a self-elevating script from the
+  sandbox, and report which checks still need a run outside it.
+
 ---
 
 ## Several agents on one file
@@ -270,9 +357,22 @@ What made it work, and what it cost where it was missing:
   mutation run takes seconds. Four agents each running a 200-test harness on one laptop took 34 to 47
   minutes a run instead of 10, timed out driver tests at random, and once crashed the machine (bug check
   0x7A under eight concurrent runs). Fixers and reviewers run trimmed; the one full run is the integration
-  gate, alone. While several runs share the CPU, re-run a timed-out driver test alone at the stock limit
-  before counting it as a failure, and say in the run log which ones were re-run
+  gate, alone. While several runs share the CPU, re-run a failed driver or console test alone at the
+  stock limit before counting it as a failure (a console rig's failure three times, since under load it
+  can read like a real bug), and say in the run log which ones were re-run
   ([references/driver-harness.md](references/driver-harness.md)).
+- **Heavy runs on the user's own PC: contain them, run one at a time, clean only what is yours.** Start each
+  heavy console test run in a job object with kill-on-close, a `BELOW_NORMAL_PRIORITY_CLASS` (0x4000)
+  limit and an affinity limit that leaves about half the logical processors free. Its children and
+  grandchildren then run BelowNormal on the allowed processors, exit codes pass through, and whatever
+  still runs ends when the job's last handle closes (measured on Windows 11 24H2, build 26100, with
+  Windows PowerShell 5.1.26100). Run heavy runs one at a time under one lock file at a fixed path that
+  every heavy run and rig opens with `FileShare.None` and keeps open; a killed holder frees it at once.
+  Take the lock before any side effect, and let a run started inside the holder's own process tree go
+  ahead instead of waiting. Clean up only the folders and processes the run created, holding process
+  handles, not PIDs. Build the rig's scratch paths from `%TEMP%`, which keeps the 8.3 form when the
+  profile path has a space, and refuse any path with a space: `[IO.Path]::GetTempPath()`,
+  `[IO.Path]::GetFullPath()` and `$PSScriptRoot` return the long form (pitfall 88).
 - **Review with lenses, and verify the fixes.** One reviewer per bundle, in a fixed order (faithfulness,
   static checks, the tests plus two breakages of its own, a line-by-line adversarial read with a list of
   lenses, a count of the new screen lines), found real defects in every bundle; a review of the fixes found

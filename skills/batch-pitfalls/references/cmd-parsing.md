@@ -598,9 +598,12 @@ or comment:
 text before the jump scan, and the two end in different places. An `echo` ends
 at the first unquoted, unescaped `&`, `|` or `)`, so `echo hi & goto :next` and
 `echo(text| findstr x || goto :next` still fire; `^&` stays literal and `2>&1`
-shields nothing. A `rem` ends only at the end of the line — `&`, `|` and `)`
-are part of the comment — so `echo x & rem note & goto :next` never jumps.
+shields nothing. A plain `rem` ends only at the end of the line — `&`, `|` and
+`)` are part of the comment — so `echo x & rem note & goto :next` never jumps.
 Measured: `echo first & rem note & echo X` prints `first` and nothing else.
+Two shapes in rem's first word are not plain (pitfall 54): `rem x/? & echo b`
+shows REM's help and runs `echo b`, and `rem x^` ending a line joins the next
+line to the comment.
 Both keywords count only where a command starts, so `call :lorem ipsum` holds
 no rem. Guarded both ways by `tests/test_labels_echo_regression.py` — every
 suppression case in the fixture sits beside a live control, and the pair was
@@ -961,6 +964,12 @@ error. `_r` and `_r[1]` stay two variables, so `analyze_batch.py` groups array n
 ones, and it reads `set /a` targets too. Measured: `arr[1]` set after `ARR[1]` leaves one value, and
 `set /a CNT+=1` raises `cnt`. The first version of the check saw neither form and passed that screen
 clean.
+
+**PowerShell folds case too.** Its variable names ignore case and `foreach` opens no scope, so a
+loop variable inside a function is the parameter that differs from it only by case:
+`function F($B) { foreach ($b in 1..3) {}; $B }` returned 3 for `F 'x'`, and so did the same
+function with a `[string]$B` parameter (measured on 5.1.26100). Name loop variables apart from the
+parameters and variables around them.
 
 **Fix.** Give them distinct names, not distinct casing: `_susigf` (file) and `_susigv`
 (value). The same rule covers a routine's locals versus its caller's — a `setlocal` may
@@ -1409,7 +1418,8 @@ the shell opens with the path as it is.
 
 **Cause.** `rem` is not an ordinary command whose text ends at a separator. cmd recognises
 it while it parses the line and treats everything after it, to the end of the line, as the
-comment - `&`, `|`, `)` and redirects included. `echo` is the other way round (pitfall 27):
+comment - `&`, `|`, `)` and redirects included (a `rem` whose first word is not plain text is
+the exception, below). `echo` is the other way round (pitfall 27):
 its text ends at the first unquoted `&`, `|` or `)`. Measured, each case in its own file
 under `cmd /d /c`:
 
@@ -1440,6 +1450,26 @@ after it, the closing bracket included. Microsoft's `rem` page says a pipe or re
 character cannot be used in a comment. SS64's delayed-expansion page says both sides of a
 pipe run in a new `cmd.exe`. The fold, and what a `rem` does to it, are from the
 measurements above.
+
+**A `rem` that is not plain is code.** All of the above holds for a `rem` whose first word is
+plain text. Measured on build 26100, one CRLF file per shape under `cmd /d /s /c`, input from
+`nul`:
+
+| Line(s) | Result |
+|---|---|
+| `rem x/? & echo RAN`, also after `if 1==1` and inside `( )` blocks; `rem /?`, `rem @/?`, `rem a/b/?`, `rem http://x/?` and `rem x^/?` | REM's help, then `RAN`: a `/?` in rem's first word, once carets are removed, prints the help and runs what follows the `&` |
+| `rem %v% & echo RAN` with `v=x/?`, or `rem %v%` with `v=/? & echo RAN` | the same: `%v%` is expanded first |
+| `rem x/? y & echo RAN`, `rem C:/? note & echo RAN` | `y was unexpected at this time.` and `note was unexpected at this time.`: the batch ends, exit 255 |
+| `rem "/?"`, `rem x"/?"`, `rem //?`, `rem x,/?`, `rem see docs/?`, `rem Y/N?` | comments, nothing runs |
+| `rem x^`, or `rem %v%` with `v=abc^`, then a line | the next line is part of the comment; `rem x ^`, the caret a word of its own, does not join |
+| `:B ^`, then a line | the next line does not run when execution falls into `:B`, and runs when `goto B` lands there |
+| `echo x ^`, an empty line, then `& echo RAN` | `x ` and `RAN`: a caret before an empty line joins the line after it |
+| `echo.\..\x.cmd` (or `echo` followed straight by `\ : + / [ ]`), `echo.x\..\x.cmd`, `echo:x\..\x.cmd`, `echo.x/..\x.cmd`, `rem.\..\x`, `rem\..\x`, `call:Log:\..\x`, with an `x.cmd` in the current folder | `x.cmd` runs, and the script never comes back: the word is read as a path, wherever its `\` or `/` comes |
+
+A comment filter that drops every line matching `^rem\b`, in a static test or a driver's guard,
+therefore lets `rem x/? & <command>` through. Write comments as `rem`, a space and plain text with
+no `/?`, no `%` and no caret at the end, and make filters and drivers treat any other `rem` line as
+code.
 
 **Detection.** `analyze_batch.py` reports both from its block simulation, as ERRORs:
 
@@ -1532,15 +1562,15 @@ escaped it as `^&`) runs. `if "%~1"==...` and `set "all=%*"` have the same probl
 values from its command line, unless every value is a fixed keyword.
 
 **Fix.** Read each argument through `echo`, which prints a `rem` line as written and runs none of
-it (jeb's capture, dostips.com). With `prompt` set to one character the file's last line is
-`#rem @<argument>@ ` (one trailing space):
+it (jeb's capture, dostips.com), with a fixed word between `rem` and the argument (below). With
+`prompt` set to one character the file's last line is `#rem # @<argument>@ ` (one trailing space):
 
 ```bat
 setlocal
 set "prompt=#"
 > "%ARGF%" (
     echo on
-    for %%# in (1) do rem @%1@
+    for %%# in (1) do rem # @%1@
     @echo off
 )
 endlocal
@@ -1555,12 +1585,21 @@ for /f delims^=^ eol^= %%V in ("!raw!") do endlocal & set "arg=%%V"
 ```
 
 Measured on build 26100, each run through `cmd /d /s /c`: `/preset:"a&echo INJECTED"`,
-`/dns:"1.1.1.1|echo PIPED"`, `/preset:"a^b"`, `a)b`, an escaped `a^|b` and `a^&echo ESC`, a `!` and
+`/dns:"1.1.1.1|echo PIPED"`, `/preset:"a^b"`, `a)b`, an escaped `a^|b` and `a^&echo.ESC`, a `!` and
 a `%TEMP%` in a value, an unclosed quote and `""` all came back as written, and nothing ran. The one
 text it changes is the `for` variable's own name inside an argument (`%#`). Capture `%*` the same
 way, quotes kept, for a rerun of the script. Name the file afresh in the loop (a test that slices
 the loop then works too), delete it after each read, and keep the plain read as a fallback for a
 TEMP that cannot be written.
+
+**Why the `#`.** A `rem` whose first word holds `/?` prints REM's help and runs what follows `&`
+on its line (pitfall 54), and without the `#` the argument is that first word. Measured with
+`rem @%1@`: `/?`, `a/?`, `/preset:a/?` and `"a b"/?` put REM's help into the file and came back as
+`REM [comment]`, and `a/?^&echo.INJECTED` ran the `echo` and came back as its output,
+`INJECTED@`. With the `#` all of them came back as written, and nothing ran. Where `/?` should
+show the script's help, test the captured value. Do not test `if "%~1"=="/?"` before the capture:
+it is the `if` of the Cause, and `/preset:"a&echo INJ2"` ended the batch there with
+`& was unexpected at this time.`, as did `"a b"/?` with `The syntax of the command is incorrect.`
 
 ---
 

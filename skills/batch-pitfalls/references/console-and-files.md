@@ -1,6 +1,6 @@
 # Console, encodings and files
 
-Line endings, BOMs and code pages, non-ASCII text, findstr and type on real files, the console's width and screen, child processes that share it, and tools that rewrite files. Part of the `batch-pitfalls` catalog; the numbers are the catalog's own.
+Line endings, BOMs and code pages, non-ASCII text and control bytes, findstr and type on real files, the console's width and screen, child processes that share it, mouse and focus input in each terminal, and tools that rewrite files. Part of the `batch-pitfalls` catalog; the numbers are the catalog's own.
 
 ## Contents
 
@@ -17,6 +17,8 @@ Line endings, BOMs and code pages, non-ASCII text, findstr and type on real file
 91. [`mode cols,lines` in Windows Terminal resizes the hidden console, not the tab](#91-mode-colslines-in-windows-terminal-resizes-the-hidden-console-not-the-tab)
 93. [A child with its output in nul still reads the keyboard](#93-a-child-with-its-output-in-nul-still-reads-the-keyboard)
 108. [`sed -i` from Git Bash rewrites a CRLF script as LF](#108-sed--i-from-git-bash-rewrites-a-crlf-script-as-lf)
+122. [Under ConPTY a quick second press on a cell arrives as `DOUBLE_CLICK`, and a wheel turn fills the button state](#122-under-conpty-a-quick-second-press-on-a-cell-arrives-as-double_click-and-a-wheel-turn-fills-the-button-state)
+123. [The click that activates a console window is swallowed by classic conhost and delivered by Windows Terminal](#123-the-click-that-activates-a-console-window-is-swallowed-by-classic-conhost-and-delivered-by-windows-terminal)
 
 ---
 
@@ -30,8 +32,13 @@ whitespace. cmd is sensitive to all three; LF line endings can make `goto` miss 
 label (measured: most LF-only layouts lost one, while a few stray lone LFs in a
 CRLF file did not reproduce it), and a leading BOM corrupts the first line.
 
-**Detection.** `eol-mixed` (ERROR), `eol-lf` (WARN), `bom` (WARN). Also run
-`crlf_edit.py report FILE` for the full byte picture.
+**Detection.** `eol-mixed` (ERROR), `eol-lf` (WARN), `bom` (WARN), `eol-cr` (ERROR) and
+`nul-byte` (WARN). Also run `crlf_edit.py report FILE` for the full byte picture. CR-only endings
+make the whole file one line: cmd drops the CRs, so `@echo off`, `echo A`, `echo B` printed
+`offecho Aecho B`. A NUL byte breaks the label search: a `goto` whose search passed a line that
+starts with a NUL printed `The system cannot find the batch label specified`, and one whose label
+had a NUL right after the colon did not finish within 20 s. A UTF-16 save, which puts a NUL after
+every ASCII character, did not run at all (all measured on build 26100).
 
 **Fix.** Edit through `crlf_edit.py` (or any Python opened with `newline=""`) so
 line endings and encoding are preserved exactly. Never let a GUI editor
@@ -41,6 +48,17 @@ that intentionally uses UTF-8 box-drawing menus (`┏━┓`) or emoji stays UTF
 "Normalising" either direction is damage. The analyzer's `non-ascii` INFO is
 one summary per file for exactly this triage: confirm the non-ASCII lines are
 the intentional ones, not a smart-quote that crept in.
+
+**Control bytes are code to cmd.** Measured on build 26100 (System32 cmd.exe, code page 437, CRLF
+files written byte by byte, `echo` markers as the commands): Ctrl-Z (0x1A) ends a line, so the text
+after it runs as a new command, after a `rem` too; VT (0x0B) and FF (0x0C) are delimiters, so
+`<VT>command` runs; and a CR not followed by LF is dropped, so `echo text<CR>rem & command` runs
+`command` although .NET's `ReadAllLines` shows a separate `rem` line, and `ec<CR>ho` runs `echo`.
+Refuse every byte below 0x20 except tab and the CRLF line ends, plus 0x7F (policy: it printed as
+is) and any CR outside a CRLF pair, in scripts, data files and generated drivers; a byte search for
+`[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]|\r(?!\n)` finds all of them but a lone LF, which `eol-lf` and
+`eol-mixed` report. Make the ESC that colour codes need at run time instead of keeping it in the
+file: `for /f %%e in ('echo prompt $E^| cmd') do set "E=%%e"`.
 
 ---
 
@@ -352,9 +370,9 @@ in the background that writes escape sequences prints `←[95m` as text now and 
   ends it (documented under `start /b`).
 - cmd turns VT processing off on the shared screen buffer while a foreground program runs, and on
   again afterwards: a mode sampler saw the output mode drop from `0x0007` to `0x0003` (and mouse
-  input added to the input mode) for exactly the time a foreground child ran. Escape sequences a
-  background process writes in that window print raw. Also reported by eryksun on the Python bug
-  tracker; not in Microsoft's documentation.
+  input added to the input mode: cmd writing back the mode it started with, below) for exactly the
+  time a foreground child ran. Escape sequences a background process writes in that window print
+  raw. Also reported by eryksun on the Python bug tracker; not in Microsoft's documentation.
 - With `<nul >nul 2>&1` on the `start` line the child's standard handles are nul, and the console
   stays shared: `$Host.UI.RawUI` still reads and writes the screen.
 
@@ -363,6 +381,35 @@ in the background that writes escape sequences prints `←[95m` as text now and 
 not leave it running. Draw from a background process with cell writes (`WriteConsoleOutput`,
 PowerShell's `RawUI.SetBufferContents`): they need no VT mode and never move the cursor. The whole
 pattern is in [console-animation.md](../../embedded-powershell/references/console-animation.md).
+
+**The input mode is shared too, and cmd writes its own back.** QuickEdit (0x40), mouse input (0x10)
+and processed input (0x1) belong to the console, not to a process. Measured in a hidden classic
+console (Windows PowerShell 5.1, build 26100), where a new console starts at 0x1f7: cmd keeps the
+mode it found at its own start, less mouse input, between programs, and sets exactly that start
+mode while each program it runs with the console as input is running. So QuickEdit that a helper
+cleared came back for good at the batch's next external program, and a helper that polls to clear
+it cannot keep it off; a cmd started after the change kept the changed mode. To hold a mode for a
+session, a wrapper saves it, sets `(mode | 0x80) & ~0x50` (0x80 is the extended-flags bit), runs
+`cmd /d /s /c` on the script in the same console, waits, and restores the saved mode only if the
+console still holds the one it set: two processes that each save and restore race, and a helper's
+restore that landed after the launcher's left QuickEdit off in 10 of 10 runs. Keep mouse input on
+only while reading the mouse: with it on and QuickEdit off, Windows Terminal 1.25 gave six posted
+wheel notches to the program and its tab did not scroll, while the classic console scrolled and
+passed none.
+
+**Every process on the console gets each Ctrl+C.** Measured in a hidden classic console with
+`GenerateConsoleCtrlEvent` sent while a batch ran (at a `set /p` the same call raised no question,
+[console-animation.md](../../embedded-powershell/references/console-animation.md#testing-it)).
+`SetConsoleCtrlHandler(NULL, TRUE)` passes to the children started after it: a batch that a wrapper
+started after that call never asked *Terminate batch job (Y/N)?* and ran to its end, and
+`[Console]::TreatControlCAsInput = $true` clears processed input on the shared console, so start the
+child first and change Ctrl+C handling after. A cmd that waits for a child batch asks its own
+question once the child ends, so the user answers twice; `call :run 3<&0 4>&1 <nul >nul`, with the
+child's line in `:run` ending in `0<&3 1>&4`, gave one question, since the waiting cmd's question
+read N from nul and printed nowhere (with `<CON` instead, a PowerShell child could not set the
+console mode). While processed input is off, Ctrl+C is a key record with character 3, and one left queued
+is the next `set /p`'s data: the prompt showed `^CY` and `if "!x!"=="Y"` was false (one real-key run
+each in the classic console and in Windows Terminal).
 
 ---
 
@@ -588,5 +635,94 @@ replaces the file with that output. The edit itself was right; the bytes around 
 or a shipped text file. Make the change through `crlf_edit.py` (`replace_all.py <file> <old> <new>
 <count>` edits every occurrence with a count check and keeps the bytes), run `crlf_edit.py report`
 afterwards, and keep a copy of the master before each hand edit, so a slip costs a restore.
+
+---
+
+## 122. Under ConPTY a quick second press on a cell arrives as `DOUBLE_CLICK`, and a wheel turn fills the button state
+
+**Symptom.** A console screen driven by mouse clicks misses some: a quick second click on a button
+does nothing, a wheel turn acts as a click, and in Windows Terminal a helper lost almost every real
+click while every injected test click passed.
+
+**Cause.** A mouse record's `dwButtonState` means what its `dwEventFlags` say. Measured on Windows
+11 24H2 (build 26100) in Windows' own pseudo console (`CreatePseudoConsole`, no window), with SGR
+mouse input written to it, a logger in input mode 0x98 and a double-click time of 500 ms:
+
+| Input written | What the logger read |
+|---|---|
+| a click, then a press on the same cell 272-273 ms later, with or without a focus-out before the click and a focus-in after it | the press flagged 2, `DOUBLE_CLICK` |
+| a press on the next cell (261 ms), on the same cell after 982 ms, or after focus records alone | flags 0 |
+| a press, then a move with the button held inside that cell 54 ms later | the move flagged 3, `MOUSE_MOVED` + `DOUBLE_CLICK` |
+| one wheel notch up, one down | flags 4, `MOUSE_WHEELED`; `dwButtonState` 0x00800000 and 0xFF800000 |
+
+Focus-out, click, focus-in is the order in which Windows Terminal delivers the click that activates
+its window (pitfall 123). The wheel's high word is +128 or -128, not 120, with no button bit, yet a
+non-zero test reads it as a press. With a real pointer, a press, a 2-pixel move inside the cell and
+a release came as flags 0, 1, 0 in classic conhost and 0, 3, 0 in Windows Terminal 1.25. Classic
+conhost's own double-click pairing was not measured.
+
+**Fix.** Read the flags first. A wheel record is never a press: take the direction from the high
+word's sign, not its size. A move is a move whatever else is set, and `DOUBLE_CLICK` counts as a
+second click only on a record that is not a move. A handler that acts only on presses with flags 0
+ignores, under ConPTY, the click right after an activating click and any quick re-click on the same
+cell: choose that on purpose. Draw no confirming target within a cell of the click that just acted:
+a second click slower than the double-click time arrives unflagged and answers whatever the next
+screen put under the pointer.
+
+```csharp
+// before - any button bit is a press, and any flag cancels the pending click
+if (m.dwButtonState != 0) Press(m);
+if (m.dwEventFlags != 0) pending = null;
+
+// after - MOUSE_MOVED 1, DOUBLE_CLICK 2, MOUSE_WHEELED 4
+uint f = m.dwEventFlags;
+if ((f & 4) != 0) Wheel((short)(m.dwButtonState >> 16) > 0 ? 1 : -1);   // the sign only
+else if ((f & 1) != 0) Move(m);
+else if ((m.dwButtonState & 1) != 0) Press(m, (f & 2) != 0);   // left button; true: DOUBLE_CLICK
+```
+
+---
+
+## 123. The click that activates a console window is swallowed by classic conhost and delivered by Windows Terminal
+
+**Symptom.** A console screen driven by mouse clicks acts on a click that was only meant to bring
+its window forward, or ignores the first real click after every return to the window.
+
+**Cause.** The hosts deliver that click differently. Measured once per row with a real pointer on
+Windows 11 24H2 (build 26100): input mode 0x98 (mouse input on, QuickEdit off), a logger writing
+every record with millisecond times, an explicit `conhost.exe` against Windows Terminal 1.24:
+
+| Activation | Classic conhost | Windows Terminal 1.24 |
+|---|---|---|
+| a click in the window | focus-in 7 ms after the press, no press record, one record with no button and no flags at the release | press, release, focus-in 14 ms after the release |
+| a click on the title bar, or a program bringing the window forward | focus-in only | focus-in only |
+
+A deliberate second click arrived whole in both, and neither host sent mouse records to a window
+that was not in front. So "ignore the first press after a focus-in" eats that deliberate click and
+never the activating one. Focus records also go to whichever program reads the input next: with
+injected records, a `set /p` between two runs of a helper read and dropped them, and a helper that
+kept "unfocused" from its last run then refused every click until the answer was typed.
+
+**Fix.** Act on no press read while unfocused, ignore a release with no press before it, and hold
+each click about 100 ms after its release, dropping it if a focus-in comes first (a design sized on
+the one 14 ms gap, not a measured bound). Take focus afresh at each read: in classic conhost compare
+`GetForegroundWindow()` with `GetConsoleWindow()` and treat 0 as focused (a hidden test desktop
+returned 0). Under Windows Terminal `GetConsoleWindow()` is not the window on screen (its class is
+`PseudoConsoleWindow`, pitfall 91), so only the focus records within the read can tell. Under
+ConPTY the next press on the same cell within the double-click time arrives as `DOUBLE_CLICK`
+(pitfall 122).
+
+```csharp
+// before - classic conhost never delivered the activating click, so this eats the next one,
+// and Windows Terminal delivered it before the focus-in, so this never sees it
+if (focusIn) skipNextPress = true;
+
+// after - in classic conhost, focus taken afresh at each read; a held click waits for a focus-in
+IntPtr fg = GetForegroundWindow();
+bool focused = fg == IntPtr.Zero || fg == GetConsoleWindow();
+// focus record: focused = bSetFocus; a focus-in drops the held click
+// press: down = focused;  release: if (down) hold the click with its time; down = false
+// a click held 100 ms with no focus-in since: act on it
+```
 
 ---

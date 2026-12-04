@@ -147,3 +147,18 @@ cache a failed probe: one bad run would become permanent. One way a probe fails 
 is pitfall 88: `Add-Type` cannot compile when the temp path leaves the ANSI code page (a user
 name in another alphabet), and a `try`/`catch` around it turns that into a value that is
 silently missing.
+
+**What a PowerShell start costs.** Each `powershell` a batch starts pays its own start. On a PC
+without .NET Framework native images (a fresh `powershell.exe` loads no `.ni.dll` but does load
+`clrjit.dll`; there `%WINDIR%\assembly\NativeImages_v4.0.30319_64` held only an empty `Temp`
+folder), setting `COMPlus_JITMinOpts=1`, an unsupported .NET Framework switch that skips JIT
+optimisation, for one `powershell -NoProfile` start cut its wall time by a median of about 0.6 to
+0.8 s and its CPU time by about 40%; it was faster in 16 of 16 interleaved pairs in each of two
+runs (measured on 5.1.26100). A PC with native images has not been measured, so check the folder
+and the modules (`[Diagnostics.Process]::GetCurrentProcess().Modules.ModuleName` in a fresh
+`powershell -NoProfile`) and say what you found next to any start-up figure. Set the switch in that
+one child's environment only - `ProcessStartInfo.EnvironmentVariables` in a launcher, or right
+before the `powershell` line in a batch, with the user's own value put back right after the start -
+since every .NET program started below it inherits it. Keep cmdlets out of a short start-up step:
+one `New-Object` autoloaded Microsoft.PowerShell.Utility and cost a median of about a third of a
+second more than `[type]::new()`, which loads no module (slower in 8 of 8 pairs).

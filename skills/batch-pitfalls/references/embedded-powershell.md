@@ -1,6 +1,6 @@
 # Embedded PowerShell (Windows PowerShell 5.1)
 
-Traps in the PowerShell a batch tool runs: 5.1 syntax and behaviour, aliases, error handling, native tools, encodings and .NET calls. Part of the `batch-pitfalls` catalog; the numbers are the catalog's own. Rules that are not numbered pitfalls are in the `embedded-powershell` skill: 5.1's `ConvertFrom-Json` hands a JSON array down the pipeline as one object, what `Add-Type` costs on a startup path, and how to keep a `-Command` string out of cmd's reach.
+Traps in the PowerShell a batch tool runs: 5.1 syntax and behaviour, aliases, error handling, native tools, encodings and .NET calls. Part of the `batch-pitfalls` catalog; the numbers are the catalog's own. Rules that are not numbered pitfalls are in the `embedded-powershell` skill: 5.1's `ConvertFrom-Json` hands a JSON array down the pipeline as one object, what `Add-Type` and a PowerShell start cost on a startup path, and how to keep a `-Command` string out of cmd's reach.
 
 ## Contents
 
@@ -21,6 +21,9 @@ Traps in the PowerShell a batch tool runs: 5.1 syntax and behaviour, aliases, er
 112. [In Windows PowerShell 5.1 `Invoke-WebRequest` asks a question unless `-UseBasicParsing` is given](#112-in-windows-powershell-51-invoke-webrequest-asks-a-question-unless--usebasicparsing-is-given)
 113. [In Windows PowerShell 5.1 a native tool's binary stdout is turned into text](#113-in-windows-powershell-51-a-native-tools-binary-stdout-is-turned-into-text)
 114. [A batch started from PowerShell 7 hands 7's module path to `powershell`, and 5.1's cmdlets fail to load](#114-a-batch-started-from-powershell-7-hands-7s-module-path-to-powershell-and-51s-cmdlets-fail-to-load)
+115. [In Windows PowerShell 5.1 `@()` around a `List[object]` made by `New-Object` throws](#115-in-windows-powershell-51--around-a-listobject-made-by-new-object-throws)
+116. [An elevated Windows PowerShell 5.1 turns on SeDebugPrivilege, and the programs it starts have it on](#116-an-elevated-windows-powershell-51-turns-on-sedebugprivilege-and-the-programs-it-starts-have-it-on)
+117. [Windows PowerShell 5.1 compares strings linguistically, so `-eq` and hashtable keys take two names for one](#117-windows-powershell-51-compares-strings-linguistically-so--eq-and-hashtable-keys-take-two-names-for-one)
 
 ---
 
@@ -106,6 +109,15 @@ if($env:TOOL_SIG){ $sg | Out-File -LiteralPath $env:TOOL_SIG -Encoding ASCII }
 
 When testing such a child, run the harness once with stdin attached (not `< nul`) — the
 redirect makes a prompt fail instantly and hides exactly this bug.
+
+**A Ctrl+C while it starts can hang it too.** Every process on the console gets each Ctrl+C
+(pitfall 78). In the first second or two of a `powershell.exe` start, a Ctrl+C or Ctrl+Break
+killed the child, was lost, or ended it with exit 0, 1 or 5, and a Ctrl+Break twice opened the
+5.1 debugger, which then waited until the child was killed three minutes later (measured earlier
+in a classic console on build 26100, one series of 30 Ctrl+C and 10 Ctrl+Break). Treat an exit
+that early as "not started", have the script register its Ctrl+C handler as its first statement
+to narrow the window, and give every automated PowerShell child a timeout: the debugger opened
+before the script's first statements could set a handler.
 
 ---
 
@@ -677,5 +689,123 @@ that needs a module from one imports it by its full path. A runner removes the
 variable from the child's environment instead: `$psi.EnvironmentVariables.Remove('PSModulePath')`
 next to its PATH line (pitfall 73), or in PowerShell 7.4 and later
 `Start-Process -Environment @{ PSModulePath = $null }` (the same page).
+
+---
+
+## 115. In Windows PowerShell 5.1 `@()` around a `List[object]` made by `New-Object` throws
+
+**Symptom.** A cleanup loop in a `finally` block never runs its body. Its header,
+`foreach ($p in @($started))`, throws *Argument types do not match* (`System.ArgumentException`).
+Under the default error action only that statement is skipped: the script goes on and exits 0, and
+an error record is the only trace. Under `$ErrorActionPreference = 'Stop'` the script ends there
+with exit 1, and the rest of the cleanup and the result line after it never run, although the work
+before it succeeded.
+
+**Cause.** In Windows PowerShell 5.1, `@($l)` throws when `$l` is a
+`System.Collections.Generic.List[object]` returned by `New-Object`, empty or not, wherever the `@()`
+stands: an assignment, a `foreach` header, before a pipeline, `@($l).Count`, in a function, a
+`catch` or a `finally` block. The loop, its own `try`/`catch` and the `finally` are not the cause.
+The parser accepts the line, so only running it shows the error; a `try`/`catch` or a `trap` catches
+it. A list made with `[System.Collections.Generic.List[object]]::new()` runs, but cast to
+`[psobject]` it fails the same way, and `$l -is [psobject]` is True for a `New-Object` list and
+False for a `::new()` one: the results fit a list wrapped in a PSObject (the binder was not traced).
+Not affected: `List[string]`, `List[int]` and `List[psobject]` from `New-Object`, `ArrayList`,
+`[object[]]$l`, `$l.ToArray()`, `foreach ($x in $l)`, `@($l, $m)` and
+`@($l | ForEach-Object { $_ })`. Measured on 5.1.26100, each case in a fresh
+`powershell.exe -NoProfile -NonInteractive -File`; PowerShell 7 was not run.
+
+**Detection.** Review rule: `@()` around a variable that holds a `List[object]` from `New-Object`,
+`@($x).Count` included. No parse check sees it.
+
+**Fix.** Turn the list into an array with `.ToArray()`, iterate it directly
+(`foreach ($x in $l)`), or create it with `::new()`:
+
+```powershell
+# before: throws in 5.1; under Stop the script ends here and the rest of the cleanup never runs
+$started = New-Object System.Collections.Generic.List[object]
+try { ... } finally { foreach ($p in @($started)) { try { $p.Kill() } catch {} } }
+
+# after
+$started = New-Object System.Collections.Generic.List[object]
+try { ... } finally { foreach ($p in $started.ToArray()) { try { $p.Kill() } catch {} } }
+```
+
+---
+
+## 116. An elevated Windows PowerShell 5.1 turns on SeDebugPrivilege, and the programs it starts have it on
+
+**Symptom.** A batch that an elevated PowerShell launcher or test harness starts as a native command
+or with `[Diagnostics.Process]::Start` shows SeDebugPrivilege (*Debug programs*) enabled in
+`whoami /priv`, and so do the programs that batch starts and a tool a `powershell` line runs. A
+`cmd` started from a parent that has the privilege disabled shows it disabled.
+
+**Cause.** An elevated Windows PowerShell 5.1 enables SeDebugPrivilege in its own token while it
+starts, even when its parent had it disabled and its command starts nothing: read from outside, a
+`powershell -Command "Start-Sleep -Seconds 6"` had it disabled at 2-9 ms and enabled from about
+330-390 ms (2 of 2). What it then starts with a native command or `[Diagnostics.Process]::Start`
+has it enabled, and so does what a `cmd` started that way starts (3 of 3 in each case run).
+Measured on 5.1.26100 from an elevated parent that had the privilege disabled; `Start-Process` was
+not tested.
+
+**Detection.** Review rule: an elevated PowerShell that starts a batch or another program with a
+native command or `[Diagnostics.Process]::Start`.
+
+**Fix.** Turn it off in the launcher right before the start; a child started then had it disabled
+(3 of 3). Keep the `try`: in a token that does not hold the privilege (measured with it removed from
+the token) the call throws `Win32Exception` 1300. Without the `try`, under the default error action
+the error is written and the child still starts; under `$ErrorActionPreference = 'Stop'`, or inside
+a `try`/`catch` that exits 1, the launcher exits 1 and the child never starts.
+
+```powershell
+# before: the child runs with SeDebugPrivilege enabled
+$p = [Diagnostics.Process]::Start($psi)
+
+# after
+try { [Diagnostics.Process]::LeaveDebugMode() } catch {}
+$p = [Diagnostics.Process]::Start($psi)
+```
+
+To test it, compare SeDebugPrivilege's state in `whoami /priv /fo csv` with the state of
+SeChangeNotifyPrivilege, an enabled one, rather than matching the word `Enabled` (localized output,
+pitfall 26).
+
+---
+
+## 117. Windows PowerShell 5.1 compares strings linguistically, so `-eq` and hashtable keys take two names for one
+
+**Symptom.** A check written in PowerShell takes two different names for one. With `-eq`, `'Maß'`
+equals `'Mass'`, and a name with a soft hyphen (U+00AD) or a U+FFFD in it equals the plain name; a
+hashtable keyed by name keeps one entry for both. Reading the batch through .NET adds more: a 0xFF
+byte arrives as U+FFFD, and a line reader splits `:x<CR>:b` into two lines, so the check sees a
+`:b` label where cmd's `goto b` failed (exit 1).
+
+**Cause.** In Windows PowerShell 5.1, string `-eq`, `-ieq` and even `-ceq`, `-contains`, `-in`,
+`switch`, and the keys of `@{}` and `[ordered]` (a culture-aware comparer that ignores case) compare
+linguistically, not by code point; `-like` and `-match` do not. Measured on 5.1.26100, every
+non-ASCII character built from its code point: `('Ma' + [char]0xDF) -ceq 'Mass'`,
+`('x' + [char]0xAD) -eq 'x'` and `([char]0xFFFD + 'x') -eq 'x'` were True
+(`([char]0xFF + 'x') -eq 'x'` was False), and an `@{}` given both spellings of Mass kept one key.
+Switching the thread culture (en-US, de-DE, tr-TR, ja-JP, invariant) changed nothing; one start-up
+culture was measured, and PowerShell 7 was not run. `File.ReadAllText`, `File.ReadAllLines` and
+`StreamReader` decode 0xFF as U+FFFD by default (`Get-Content` without `-Encoding` reads the ANSI
+code page and does not), and `ReadAllLines`, `StreamReader.ReadLine` and `Get-Content` all split at
+a lone CR that cmd keeps inside the line.
+
+**Fix.** For names another program matches byte for byte, compare with `[string]::Equals` and
+`OrdinalIgnoreCase`, which was False for the three pairs `-eq` called equal, and build dictionaries
+with `[StringComparer]::OrdinalIgnoreCase`, which kept the two spellings of Mass apart and still
+matched `MASS`. To see a batch file as cmd does, read its bytes as Latin-1, one byte one character,
+and split at LF only:
+
+```powershell
+# before: linguistic
+if ($name -eq $label) { ... }
+$seen = @{}
+
+# after: ordinal, case ignored
+if ([string]::Equals($name, $label, [StringComparison]::OrdinalIgnoreCase)) { ... }
+$seen = [System.Collections.Generic.Dictionary[string,int]]::new([StringComparer]::OrdinalIgnoreCase)
+$lines = [IO.File]::ReadAllText($path, [Text.Encoding]::GetEncoding(28591)).Split([char]10)   # a CRLF line keeps its CR
+```
 
 ---

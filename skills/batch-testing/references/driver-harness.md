@@ -18,10 +18,18 @@ function Invoke-CmdDriver {
         [string[]]$Lines, [string]$Dir, [int]$Seconds = 30, [string]$Allow = '^$',
         [string]$Real = '(?i)\b(reg\s+(query|add|delete|import)|(?:powershell|pwsh)(?:\.exe)?|schtasks|bitsadmin|dism|bcdedit|powercfg|net\s+(stop|start)|sc(\.exe)?\s+(stop|start|config|delete)|takeown|icacls|ipconfig|netsh|wevtutil|taskkill|vssadmin|reagentc|compact(\.exe)?\s+/compactos)\b'
     )
-    $live = @($Lines | Where-Object {
+    # a plain comment: rem, a blank, a first word without " ^ % or /?, no caret at the end; any other rem is code
+    $plainRem = '^(?i)(?!.*\^$)rem[ \t](?>[ \t,;=]*)(?:[^ \t,;=&|<>"^%/]|/(?!\?))*(?:[ \t,;=&|<>]|$)'
+    # echo, if <condition> echo and call :Log print what they name, unless the word after echo holds a \ or /
+    # (echo.\..\x and echo.x\..\x run a file x); quoted text and ^x pairs go before the look for & | or )
+    $exempt = '^(?i)((if\s+(/i\s+)?(not\s+)?(exist\s+("[^"]*"|\S+)|defined\s+\S+|errorlevel\s+\S+|("[^"]*"|[^\s=]+)\s*==\s*("[^"]*"|\S+))\s+)?echo(?=$|[ \t(,;=]|(\.|:)(?![^ \t,;=]*[\\/]))|call :Log\b)'
+    # cmd joins a line that ends in an odd run of carets to the next (through one empty line to the one after
+    # it): judge each joined statement too, and each line alone as well, since a quoted caret joins nothing
+    $joined = @((($Lines -join "`n") -replace '(?<!\^)((?:\^\^)*)\^\n\n?', '$1') -split "`n")
+    $live = @(@($Lines) + @($joined | Where-Object { $Lines -notcontains $_ }) | Where-Object {
         $t = $_.Trim()
-        $t -notmatch '^(?i)rem\b' -and $t -notmatch $Allow -and
-        -not ($t -match '^(?i)((if .*?)?echo\b|call :Log\b)' -and ($_ -replace '"[^"]*"', '') -notmatch '(?<!\^)[&|)]') -and
+        $t -notmatch $plainRem -and $t -notmatch $Allow -and
+        -not ($t -match $exempt -and ($_ -replace '"[^"]*"|\^.', '') -notmatch '[&|)]') -and
         $_ -match $Real
     })
     if ($live.Count -gt 0) { throw ('the driver contains a real system command - refusing to run it: ' + ($live -join ' | ')) }
@@ -41,34 +49,65 @@ function Invoke-CmdDriver {
     $p.StandardInput.Close()
     $err = $p.StandardError.ReadToEndAsync()
     $out = $p.StandardOutput.ReadToEndAsync()   # async too: a blocking ReadToEnd() never reaches the timeout
-    if (-not $p.WaitForExit($Seconds * 1000)) { $p.Kill(); throw "the driver did not finish within $Seconds s." }
+    if (-not $p.WaitForExit($Seconds * 1000)) {
+        # Kill() ends cmd alone in 5.1: end its children too, while cmd is alive (/T needs the root)
+        $tk = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $env:SystemRoot 'System32\taskkill.exe')
+        $tk.Arguments = "/T /F /PID $($p.Id)"; $tk.UseShellExecute = $false; $tk.CreateNoWindow = $true
+        try { [void][System.Diagnostics.Process]::Start($tk).WaitForExit(10000) } catch { }
+        if (-not $p.WaitForExit(2000)) { $p.Kill() }   # taskkill refused, as some sandboxes do: the driver at least
+        throw "the driver did not finish within $Seconds s."
+    }
     [pscustomobject]@{ Exit = $p.ExitCode; Out = [string[]]@($out.Result -split "`r?`n"); Err = $err.Result.Trim() }
 }
 ```
 
 ## What the guard decides
 
-Per line, in order:
+Per line, and again per statement where cmd joins lines (below), in order:
 
-1. `rem` lines are skipped.
+1. A plain `rem` line is skipped: `rem`, a space or tab, a first word without `"`, `^`, `%` or
+   `/?`, and no caret at the end of the line. Every other `rem` line goes on to the checks below.
+   When `rem`'s first word holds an unquoted `/?`, directly or through a `%var%`, cmd prints
+   REM's help and runs what follows `&`; a first word that ends the line with a caret joins the
+   next line into the comment; and `rem.` is another form, whose comment ends at `&`
+   (pitfall 54). Skipping every line that starts with `rem` let `rem x/? & hostname` and
+   `rem.x & hostname` run (measured). The pattern is wider than cmd, since it does not parse
+   quotes or carets: `rem "/?"` stays a comment in cmd and is judged anyway, which costs a refusal only
+   when the line names a real command.
 2. A line matching `-Allow` is skipped. It is for lines that only hand a command to a routine
    the driver stubs, e.g. `call :RunLive "dism /online ..."` where the driver defines
    `:RunLive` as an `echo`.
-3. `echo`, `if ... echo` and `call :Log` lines are skipped when they chain nothing: they print
-   the command, they do not run it. An unescaped `&`, `|` or `)` outside quotes ends the
-   exemption (`echo x & reg add ...` is refused); `^&` is text and keeps it, and so is anything
-   inside quotes. The `)` is there because it ends an `echo` too: without it,
-   `if 1==0 (echo yes) else hostname` was exempt and printed the machine name. The quotes are
-   there because a log line names commands in its text: counting the paren in
-   `call :Log "OK: Windows.old removed (dism exit 0)"` refused a correct driver.
+3. `echo`, `if <condition> echo` and `call :Log` lines are skipped when they chain nothing: they
+   print the command, they do not run it. An `&`, `|` or `)` outside quotes and caret pairs ends
+   the exemption (`echo x & reg add ...` is refused): quoted text and every `^` with the character
+   after it are removed first, in one pass from the left, so `^&` is text and keeps the exemption,
+   `echo x ^^& cmd` (a literal caret, then a real `&`) loses it, and so does
+   `echo ^"x & cmd ^"`, whose escaped quotes open nothing. The `)` is there because it ends an
+   `echo` too: without it, `if 1==0 (echo yes) else hostname` was exempt and printed the machine
+   name. The quotes are there because a log line names commands in its text: counting the paren in
+   `call :Log "OK: Windows.old removed (dism exit 0)"` refused a correct driver. The `if` must be a
+   real condition (`exist`, `defined`, `errorlevel` or `a==b`, with `/i` and `not`) followed by
+   `echo`: `if 1==1 cmd "echo hi"` runs `cmd`. And the word must be `echo` followed by a blank,
+   `(`, `,`, `;`, `=`, the end of the line, or a `.` or `:` with no `\` or `/` in the rest of the
+   word: `echo.\..\x.cmd`, `echo.x\..\x.cmd` and the like run `x.cmd` when there is one
+   (pitfall 54), so they are judged as code.
 4. Any other line that matches `-Real` makes the runner throw, naming the lines.
 
-It reads text and nothing else. A command assembled from pieces (`%_a%%_b%`) is invisible to
-it, so keep driver lines literal, and put every tool your script calls into `-Real`. The default
-names both PowerShell binaries, `powershell` (5.1) and `pwsh` (7): with `powershell` alone,
-`pwsh -NoProfile -Command "Remove-Item ..."` and `pwsh.exe -c ...` passed the guard, and a full
-path to `pwsh.exe` was refused only because its `PowerShell\7` folder matched (measured on
-5.1.26100 with `-match`).
+**Lines cmd joins.** A line that ends in an odd run of carets takes the next line into the same
+statement, and a caret before an empty line takes the line after it. Each line alone can pass
+while the statement cmd runs does not: `echo x ^` above `rem & hostname` printed `x rem` and ran
+`hostname`, because the second line alone is a plain `rem`; with an empty line between the two it
+printed `x` and `rem` on two lines and ran `hostname` as well (measured; the runner before this
+rule let both through). So the runner joins lines as cmd does and judges each joined statement
+too. It still judges every line alone, because a caret inside quotes joins nothing: `echo "x^`
+above `hostname` printed `"x^` and ran `hostname` on its own line.
+
+It reads text and nothing else. A command assembled from pieces (`%_a%%_b%`, or a `rem %v%`
+whose value is `/? & ...`) is invisible to it, so keep driver lines literal, and put every tool
+your script calls into `-Real`. The default names both PowerShell binaries, `powershell` (5.1)
+and `pwsh` (7): with `powershell` alone, `pwsh -NoProfile -Command "Remove-Item ..."` and
+`pwsh.exe -c ...` passed the guard, and a full path to `pwsh.exe` was refused only because its
+`PowerShell\7` folder matched (measured on 5.1.26100 with `-match`).
 
 ## Two settings that fail quietly
 
@@ -83,8 +122,10 @@ path to `pwsh.exe` was refused only because its `PowerShell\7` folder matched (m
 
 ## Testing the runner
 
-Run it with a harmless stand-in for the real command (`hostname` prints the machine name) as
-`-Real`, so a guard that fails open runs that and nothing else. Twelve cases pin it:
+`tests/test_driver_guard.py` in the `windows-shell-dev` skill does this: it cuts the runner above
+out of this page and runs it under `powershell.exe` with a harmless stand-in for the real command
+(`hostname` prints the machine name) as `-Real`, so a guard that fails open runs that and nothing
+else. Twenty-seven cases pin it:
 
 - a stubbed hand-off passes a tight `-Allow`, runs, and prints the stub's marker, never the
   machine name; the same line without `-Allow` is refused;
@@ -94,15 +135,36 @@ Run it with a harmless stand-in for the real command (`hostname` prints the mach
   `if ... echo` and `rem` lines that only name the command are exempt and print the word, not
   the machine name; `echo a ^& b` stays exempt; `if 1==0 (echo yes) else hostname` is refused;
   `echo "done (hostname exit 0)"` stays exempt, and `echo "x" & hostname` is refused;
-- the default `-Real` refuses a `reg query` line, a `powershell` line and a bare `pwsh` line
-  (they are only ever refused, never run);
-- the exit code comes back, and a hung child is killed on time.
+- `echo x ^^& hostname`, `echo ^"x & hostname ^"` and `if 1==1 hostname "echo hi"` are refused;
+- `rem x/? & hostname` and `rem.x & hostname` are refused;
+- `echo x ^` above `rem & hostname` is refused, also with an empty line between them, and so is
+  `echo "x^` above `hostname`;
+- `echo.\..\hostname`, `echo.x\..\hostname` and `if 1==1 echo.x\..\hostname` are refused;
+- the default `-Real` refuses a `reg query` line, a `powershell` line and a bare `pwsh` line;
+- the exit code comes back, and a hung child is killed on time with what it started: a driver
+  that runs `ping -n 47 127.0.0.1 >nul` under `-Seconds 2` throws after about 2 s, leaves no
+  such `ping` running, and its case folder can be removed at once.
 
-Then mutate the runner, one change at a time, and require a red case each time: dropping the
-`-Allow` exemption (fails the hand-off and loose-pattern cases), letting an `echo` chain
-(chained and piped echo), dropping the `rem` exemption (the exempt-lines case), never refusing
-(five cases), letting the caret stop mattering (the caret case), and a blocking read (the
-timeout case). All six turn the probe red; a test green on both versions tests nothing.
+With `--mutations` it then changes the runner one way at a time and requires a red case each
+time: dropping the `-Allow` exemption (the hand-off and loose-pattern cases), letting an `echo`
+chain (the chained, piped, quoted, caret and joined cases), dropping the `rem` exemption (the
+exempt-lines case), skipping every line that starts with `rem` again (the two `rem` cases), never
+refusing (all twenty refusal cases), keeping `^x` pairs in the look for `&` (the escaped `&` and
+the escaped quotes), reading `^^&` as an escaped `&` again (the even carets and the escaped
+quotes), exempting an `echo` after any `if` (the `if` whose command is not echo), judging an echo
+path by its next character only (the two deeper paths), a blocking read (the timeout case), a bare
+`Kill()` in place of the tree kill (the timeout case: the `ping` lives on and holds the folder),
+judging each line but not the statements cmd joins (both joined cases), joining without the
+empty-line step (that case), judging the joined statements but not each line (the quoted caret),
+and exempting an `echo` by its name alone (the three path cases). All fifteen turn a case red; a
+test green on both versions tests nothing. On the runner from before the joined statements and
+the path rule, the two joined cases and the path case failed, and the two joined drivers ran
+`hostname`.
+
+A generated sweep went wider: 28,182 drivers around the stand-in, the `echo`, `rem`, `if`,
+`call :Log`, `for` and block forms crossed with separators, quotes, caret runs and joined lines.
+None ran `hostname` past this runner. Against the runner from before its last round of fixes the
+same sweep found 180 that did: 110 with `^^&`, 16 with escaped quotes and 54 joined by a caret.
 
 ## Answers, markers and substitutions
 
@@ -300,6 +362,16 @@ with `-File`. The worker line itself must also stay under cmd's own limit of 8,1
   the child, and with it redirected to a file, the file stayed open for writing in the child - read
   it with `FileShare.ReadWrite`. Post the child's stop signal in a `finally`, so a failed assertion
   does not leave it running (pitfall 78).
+- **A timeout must end the driver's children too.** In Windows PowerShell 5.1 (.NET Framework
+  4.8) `Process` has only the parameterless `Kill()`, and it ends cmd alone. Measured with a driver
+  whose child slept 8 s: after `Kill()` the child and the driver's console host kept running. They
+  kept the case folder as their current directory, so `Remove-Item -ErrorAction SilentlyContinue`
+  left the folder behind without a word, and they held the redirected output open, so the read
+  reached its end 8 s after the kill, as would any time measured that way. `Invoke-CmdDriver` runs
+  a windowless `taskkill /T /F /PID` while cmd is still alive (after `Kill()` the root is gone and
+  `/T` has no tree to walk) and falls back to `Kill()`. A kill-on-close job object assigned right
+  after the start works too, but misses children created before the assignment. Retry removing
+  the case folder for a few seconds afterwards.
 - **A hidden console still runs the protocol.** `CreateNoWindow` gives the driver a console with
   nothing on it: an animator started there found no logo, drew nothing, and its start, hand-over,
   stop and quit could all be asserted from the files it left.
@@ -313,6 +385,52 @@ with `-File`. The worker line itself must also stay under cmd's own limit of 8,1
   is the one form that hides a failed open (pitfall 44: a `2>nul` on the same command does not).
   Fit the code to the house rule - here an `if exist "!dir!\"` in front of the write - before
   loosening a test that guards a whole crash class.
+
+## Console UI tests: time, screens and injected input
+
+A rig that drives a program in a real console (keys and clicks in, screen rows and logs out) can
+fail correct code and pass broken code in ways a driver cannot. Measured with Windows PowerShell 5.1
+rigs and a C# helper built by `Add-Type`, in a classic console and in Windows Terminal:
+
+- **Assert time on the program's clock.** A test that sends input at fixed times on its own clock
+  cannot pin a time threshold inside the program: the two clocks differed by about 45-105 ms in a
+  classic console and 105-145 ms in Windows Terminal. Have the program log each event's age on its
+  own clock and assert on those ages, and report *inconclusive*, not PASS or FAIL, when no input
+  landed where the check needs it. Keep probe inputs well outside the program's guard windows: a
+  300 ms guard needs the probe at 350 ms or later, or the test cannot fail. Start a time limit at
+  the event it measures: a helper compiled at start wrote its first file 3.1-4.0 s after the
+  keystroke and failed a 3 s limit on correct code.
+- **Gate each step on the new screen.** Wait for text that only the new screen shows (a per-screen
+  counter or marker): old text and a decoy row matched within 1-37 ms of the input. Poll screen
+  rows and logs until a deadline instead of reading once right after an action, compare whole rows,
+  assert what the screen shows as well as the answer returned, and check that each boundary fixture
+  reaches its boundary. Run every new check on a known-good run first, with a failure message that
+  names what was missing.
+- **Injected input proves the program, not the terminal.** Records written with `WriteConsoleInput`
+  go straight into the console input buffer, so the suite shows how the program reacts to records
+  the rig chose, not what a terminal delivers for a real mouse: every injected walk passed while, in
+  Windows Terminal, a click helper dropped almost every real click. Host flags such as
+  `DOUBLE_CLICK` appear only if the rig writes them, focus records exist only when written, mouse
+  moves written one record per call coalesced to one queued record (a burst of 70 written in one
+  call stayed 70 in the classic console), an API resize is not a window drag, and on a hidden
+  desktop `GetForegroundWindow()` returns 0. Label every modelled host behaviour as measured (and
+  how) or assumed, and settle the assumed ones with a pseudo-console probe or a real-pointer pass.
+- **Attaching to a console drops the Ctrl+C handler.** `FreeConsole` and `AttachConsole` reset a
+  process's table of control handlers (Microsoft's page lists `AllocConsole` too): a helper whose
+  handler survived a Ctrl+C in its own console was ended with 0xC000013A by the next Ctrl+C after
+  it attached to the test console, and survived again once it registered the handler after the
+  attach (measured on 5.1.26100, hidden classic console). Register the handler again after every
+  attach, and send a Ctrl+C only when `GetConsoleProcessList` shows the test's own processes
+  alone, since every process on the console gets it (pitfall 78).
+- **A real-pointer pass takes the user's mouse.** Run it only after the user agrees, for that
+  occasion. Rehearse it with the pointer calls stubbed, and review its real-only branches, which a
+  rehearsal never runs. Bring the window forward without clicking, click only inside it, and stop
+  when the pointer is not where the walk left it or the window vanished, lost the front or was
+  minimized; put the pointer and the front window back only if nobody moved them. Calibrate the
+  cell size per host on a large window with far-apart check cells: a calibration over 14 rows aimed
+  clicks one row low from row 21 down, and a 70x36 window with check cells at (10,30) and (60,5)
+  fixed it. A walk that types into the real script reads it first and refuses a build where a key
+  reaches an action without its confirmation.
 
 ## A driver built from a list of labels
 
@@ -330,9 +448,19 @@ swapping each worker line for a canned answer. Four rules from the day it broke 
   (pitfall 98).
 - **`-like '[LOG]...'` is a character class.** Match bracketed markers with `.StartsWith()` or an
   escaped regex (pitfall 101).
-- **Under load, re-run a timed-out test alone before counting it.** With several agents on one CPU, a
+- **Under load, re-run a failed test alone before counting it.** With several agents on one CPU, a
   30-second driver limit times out on correct code. A test that passes alone at the stock limit is a pass;
-  the run log says which ones were re-run and why.
+  the run log says which ones were re-run and why. A console UI rig, measured under heavy unrelated
+  load, failed with more than timeouts: unexpected screen text, a helper that never entered raw input
+  mode, a ready file left after exit, a button not on screen, and a two-press scenario with about
+  200 ms of margin against the double-click time took the wrong path. Re-run each such failure alone
+  three times and log the machine load (every 30 s, for example with `GetSystemTimes`), the step's
+  timing margin and what else was running. One that does not repeat alone is load-sensitive, not a
+  regression; one that repeats is a defect in the code or in the test (one was a 3 s limit that
+  included a compile, which takes longer under load). Before blaming a change for slowness, A/B it
+  against the previous commit on an idle machine, and wait before timing-sensitive steps while a
+  known heavy process runs. Never change a system setting such as the double-click time for a test:
+  give the program a test-only variable that widens its own window.
 
 ## What a trimmed runner leaves out
 

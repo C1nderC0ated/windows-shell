@@ -1,6 +1,6 @@
 ---
 name: batch-pitfalls
-description: "Catalog of 114 Windows batch/cmd and embedded PowerShell pitfalls, most of them measured, each with symptom, cause and fix, plus the analyzer code where one flags it (most are review rules no tool can flag). Covers delayed expansion, parentheses and blocks, quoting and carets, redirects and pipes, goto, call and labels, errorlevel and exit codes, set /p and choice, encodings and line endings, the console, deleting files and forfiles, downloads, backups, undo files and honest [OK]/[FAIL] lines, registry, services, scheduled tasks, PATH, power and boot configuration, adb and Android, and test setups that mislead. Use when reviewing or auditing a batch script, when an analyzer finding or a strange batch behaviour needs explaining, before designing a backup, restore or undo path, or before writing code in any of these areas."
+description: "Catalog of 123 Windows batch/cmd and embedded PowerShell pitfalls, most of them measured, each with symptom, cause and fix, plus the analyzer code where one flags it (most are review rules no tool can flag). Covers delayed expansion, parentheses and blocks, quoting and carets, redirects and pipes, goto, call and labels, errorlevel and exit codes, set /p and choice, encodings and line endings, the console, deleting files and forfiles, downloads, backups, undo files and honest [OK]/[FAIL] lines, registry, services, scheduled tasks, PATH, power and boot configuration, adb and Android, and test setups that mislead. Use when reviewing or auditing a batch script, when an analyzer finding or a strange batch behaviour needs explaining, before designing a backup, restore or undo path, or before writing code in any of these areas."
 ---
 
 # Batch / cmd pitfall catalog
@@ -57,9 +57,9 @@ finding needs context or when writing new code.
 | 48 | A `for /f "delims=<allowed>"` validator passes anything after a `;` — give it an `eol=` that is one of the allowed characters; a space in the list goes last, or the loop never runs | `for-delims-space` (the space); the `;` is review | WARN |
 | 51 | `""` inside a helper's command string is not an escaped quote | (review) | — |
 | 53 | `call` parses its arguments a second time — `%` is consumed and quoted `^` doubled; hand values over by name, and let a child `cmd` expand them itself. A pipe side that is an internal command expands a `%NAME%` pair once more | `call-reparse` | WARN |
-| 54 | An inline `rem` comments out the rest of the line — `&`, `\|` and a block's `)` included; a `rem` anywhere in a piped block leaves the whole block unrun | `rem-eats-paren` / `rem-in-piped-block` | ERROR |
+| 54 | An inline `rem` comments out the rest of the line — `&`, `\|` and a block's `)` included; a `rem` anywhere in a piped block leaves the whole block unrun; but a `/?` in rem's first word prints REM's help and runs what follows `&`, and a caret that ends the line in that word joins the next line to the comment | `rem-eats-paren` / `rem-in-piped-block` | ERROR |
 | 79 | A `for /f` fills consecutive letters from its variable, as many as `tokens=` names: `tokens=1,2 %%h` gives `%%h` and `%%i`, and a `%%l` there is the text `%l` - the line goes wrong without an error | `for-token-var` | WARN |
-| 86 | `set "v=%~1"` on an argument quoted inside (`/x:"a&b"`) re-pairs the quotes and runs the text after `&` - read each argument through an `echo on` + `rem` capture (jeb), `%*` too | (review) | — |
+| 86 | `set "v=%~1"` on an argument quoted inside (`/x:"a&b"`) re-pairs the quotes and runs the text after `&` - read each argument through an `echo on` + `rem # @%1@` capture (jeb), the `#` keeping a `/?` in it inert, `%*` too | (review) | — |
 | 92 | `if "!x:"=!"==""` is a syntax error (cmd pairs the quotes before delayed expansion) and ends the batch - strip in `set "y=!x:"=!"`, then test `y` | (review) | — |
 | 94 | `%date%`, `%time%` and `%CD%` inside a ( ) block are pasted in when the block is parsed, so a `)` in the value ends it and cmd aborts - read them late (`!date! !time!`), or copy them into a quoted variable first and read the copy as `!TS!` (a `%TS%` in the block breaks the same way) | `percent-dynamic-in-block` | WARN |
 | 96 | Percent expansion runs on comment lines too: a `%~` without a parameter number in a `::` or `rem` line ends the batch - double `%` in values written into generated files, comments included | (review) | — |
@@ -72,7 +72,7 @@ finding needs context or when writing new code.
 |---|---------|---------------|----------|
 | 4 | Stale `set /p` re-runs the last choice | `setp-stale` / `setp-stale-confirms` | INFO |
 | 7 | errorlevel captured inside a block | (review) | — |
-| 10 | Broken goto/call targets and duplicate labels | `goto-undefined` / `call-undefined` / `label-duplicate` | ERROR |
+| 10 | Broken goto/call targets and duplicate labels | `goto-undefined` / `call-undefined` / `label-duplicate` / `label-shadow` | ERROR / WARN |
 | 14 | ASCII sort picks the wrong "latest" version | (review) | — |
 | 29 | Falling through into a `call`ed routine ends the script - from its own `call` above it, or from any code that runs into its label | `call-fallthrough` / `run-into-call` | ERROR / WARN |
 | 37 | `goto` out of a `call`ed routine leaves the call stack one frame deep | (review) | — |
@@ -87,17 +87,21 @@ finding needs context or when writing new code.
 | 55 | `del` reports success even when the file is still there — an `&&` counter or `\|\|` fallback never sees the failure; test `if exist` afterwards | (review) | — |
 | 60 | `for` and `if exist` read `*` and `?` in a name as wildcards — a typed `*.cmd` became a real file's name, and a `????` name damaged by the code page still "exists"; refuse `! * ? % ^` first, and tell a file from a folder by its attribute | (review) | — |
 | 64 | A pipeline hides its first stage's failure — `findstr ... \| find /c` counts an error as 0; `findstr` exits 2 on bad input, a 512-byte `/g:` line among them | (review) | — |
-| 77 | Every `goto`/`call` scans the file (about 16-20 ms per jump at 600 KB), and a `for /l` left early runs on silently - wait with one bounded `for /l` in a called routine, and keep per-prompt routines just after their caller | (review) | — |
+| 77 | Every `goto`/`call` scans the file (about 16-20 ms per jump at 600 KB), and a `for /l` left early runs on silently - wait briefly with one bounded `for /l` in a called routine, bound a wait of seconds by the clock, and keep per-prompt routines just after their caller | (review) | — |
 | 83 | `set /p` from a file takes a line with no expansion, so it is the safe way to read one line of untrusted text - but it does not end the line at a bare LF, so two LF lines arrive as one | (review) | — |
 | 84 | A first `for /f` line of about 8,200 characters prints the environment and leaves the loop's `setlocal` open, so delayed expansion seems off from then on - cap or refuse long lines before the loop | (review) | — |
 | 95 | `choice` returns 255 at end of input, which `if errorlevel 2` takes as the highest answer - guard `if errorlevel 3` first, or put the destructive answer on index 1 | (review) | — |
 | 100 | `forfiles` exits 1 for "no file matched" and for an error alike, and `/d` compares calendar dates - log the code, count `if exist` | (review) | — |
+| 118 | cmd reads a running batch file from disk at a byte offset, so a file rewritten while it waits on a child is read on from the old offset in the new text (pieces of lines run, the child starts twice), and a deleted one ends with `The batch file cannot be found.` and exit 1 - never rewrite a running script, and put the child's launch and everything after it, `exit /b` included, in one `( )` block | (review) | — |
+| 119 | Keys typed ahead stay in the console's input: `set /p` takes them as its answer (two typed ahead answered two prompts), while `choice`, `pause` and `timeout /t 0 /nobreak` drop them - `timeout /t 0 /nobreak >nul 2>&1 \|\| goto :no_console` before a first menu or a risky question drops them on purpose and tells a console from input redirected from `nul` or a pipe | (review) | — |
+| 120 | A batch that relaunches itself in the same console runs everything above its relaunch gate in both `cmd`s (a question there is asked twice and takes type-ahead), the second inherits the first's variables, a gate marker cleared above the gate relaunches without end, and `%~f0` names no file after a quoted start through PATH - keep the top silent, clear the marker only at the gate, test `if exist "%~f0"` first | (review) | — |
+| 121 | `start "" /b` with a program that cannot be found does not fail: a modal "cannot find" message box held it (no return after 60 s), so an unattended run stalls - look an optional tool up first (`for %%x in (tool.exe) do if "%%~$PATH:x"==""`, about 1 ms) and leave the feature off | (review) | — |
 
 ### Console, encodings and files ([references/console-and-files.md](references/console-and-files.md))
 
 | # | Pitfall | Analyzer code | Severity |
 |---|---------|---------------|----------|
-| 11 | Line-ending and encoding damage | `eol-mixed` / `eol-lf` / `bom` / `eol-final` | ERROR / WARN / INFO |
+| 11 | Line-ending and encoding damage | `eol-mixed` / `eol-cr` / `eol-lf` / `bom` / `nul-byte` / `eol-final` | ERROR / WARN / INFO |
 | 12 | Quote-hostile and non-ASCII text through cmd | `non-ascii` (summary) | INFO |
 | 34 | `findstr /x` and `$` fail on LF-only input | (review) | — |
 | 52 | A `set /p` prompt longer than the console line puts the caret inside the question | `prompt-width` | WARN |
@@ -110,6 +114,8 @@ finding needs context or when writing new code.
 | 91 | `mode cols,lines` in a Windows Terminal tab resizes only the hidden pseudo console, so a screen taller than the tab comes out rows off (an animator draws over the menu) - skip `mode` when the buffer holds under 300 lines | (review) | — |
 | 93 | A child run with `>nul` still reads the keyboard: a tool's question waits unseen and takes the next key - give such children `<nul` | (review) | — |
 | 108 | `sed -i` from Git Bash rewrites a CRLF script as LF - edit through `crlf_edit.py` (`replace_all.py`), report the bytes after | (review) | — |
+| 122 | Under ConPTY a quick second press on the same cell arrives as `DOUBLE_CLICK` (right after the click that activated the window too), a held move inside the pressed cell just after the press as `MOUSE_MOVED` + `DOUBLE_CLICK` (Windows Terminal 1.25 too; classic conhost sent `MOUSE_MOVED` only), and a wheel notch fills the high word of `dwButtonState` (+128 or -128, not 120) - read `dwEventFlags` first, take only the wheel's sign, count a double click only on a record that is not a move, and draw no confirming target within a cell of the click that acted | (review) | — |
+| 123 | The click that activates a console window: classic conhost swallowed it (a focus-in, no press, a record with no button at the release) and Windows Terminal 1.24 delivered it before the focus-in, so "ignore the first press after a focus-in" eats the next real click and never the activating one - act on no press read while unfocused, hold each click about 100 ms and drop it if a focus-in follows, and take focus afresh at each read, since `set /p` eats focus records | (review) | — |
 
 ### Embedded PowerShell (Windows PowerShell 5.1) ([references/embedded-powershell.md](references/embedded-powershell.md))
 
@@ -132,6 +138,9 @@ finding needs context or when writing new code.
 | 112 | Since the December 2025 update for CVE-2025-54100, Windows PowerShell 5.1's `Invoke-WebRequest`, and `curl` and `wget`, its aliases there, ask a security question before they parse a page unless `-UseBasicParsing` is given: an error under `-NonInteractive`, a hang in a hidden window - pass `-UseBasicParsing` on every call, write `curl.exe` for curl's own options, and start hidden workers with `-NonInteractive` | `ps-51-differs` (extract_ps) | WARN |
 | 113 | In Windows PowerShell 5.1 a native tool's binary stdout that PowerShell captures, pipes or redirects with `>` is turned into text and corrupted (`adb exec-out screencap -p > s.png` in a worker), while 7.4+ keeps the bytes of a `>` or a pipe into another program - let the tool write the file (`adb pull`, `curl.exe -o`) or redirect inside `cmd /d /c` | (review) | — |
 | 114 | A batch started from PowerShell 7 (a `pwsh` prompt, a harness under `pwsh`, an agent's shell) inherits 7's `PSModulePath` through cmd, so its `powershell` 5.1 finds 7's `Microsoft.PowerShell.*` modules first and their cmdlets fail with `CommandNotFoundException`, while the one-liner can still exit 0 - `set "PSModulePath="` in the batch before calling `powershell`, or remove it from a runner's child environment | (review) | — |
+| 115 | In Windows PowerShell 5.1 `@($l)` throws *Argument types do not match* when `$l` is a `List[object]` made by `New-Object` - in a `foreach` header, an assignment, `@($l).Count`, a `finally`; the parser accepts it, the default error action skips only that statement (exit 0) and `Stop` ends the script (exit 1) - use `$l.ToArray()`, `foreach ($x in $l)` or `::new()` | (review) | — |
+| 116 | An elevated Windows PowerShell 5.1 turns SeDebugPrivilege on while it starts, so every program it starts with a native command or `[Diagnostics.Process]::Start`, a batch and all it starts included, runs with *Debug programs* enabled - call `try { [Diagnostics.Process]::LeaveDebugMode() } catch {}` right before the start; without the `try` a token that lacks the privilege throws, and under `Stop` the child never starts | (review) | — |
+| 117 | Windows PowerShell 5.1's `-eq` (even `-ceq`), `-contains`, `-in`, `switch` and `@{}` keys compare linguistically: `'Maß'` equals `'Mass'`, and a soft hyphen or U+FFFD is ignored - compare names with `[string]::Equals($a, $b, [StringComparison]::OrdinalIgnoreCase)` and `OrdinalIgnoreCase` dictionaries, and read a batch as cmd does: Latin-1 (28591), split at LF only | (review) | — |
 
 ### Windows administration ([references/windows-admin.md](references/windows-admin.md))
 

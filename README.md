@@ -15,7 +15,7 @@ two guard hooks; each skill loads only when a task reaches it.
   startup, an animation drawn while a prompt waits, and validating one-liners with the real parser.
 - **`batch-testing`**: static harnesses, driver tests against stubs, mutation testing, probes
   that do not lie, and several agents working on one script.
-- **`batch-pitfalls`**: a catalog of 114 pitfalls, most of them measured, with symptom, cause and
+- **`batch-pitfalls`**: a catalog of 123 pitfalls, most of them measured, with symptom, cause and
   fix, in eight topic files; the majority are review rules no analyzer can flag.
 - **A backslash guard**, always on while the plugin is enabled: it refuses a Bash command that
   holds a doubled backslash, because on Windows the Bash tool halves every doubled backslash before

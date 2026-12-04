@@ -41,12 +41,16 @@ from pathlib import Path
 SEVERITIES = ("ERROR", "WARN", "INFO")
 
 
+# A byte that is not UTF-8 is read as a lone surrogate (see analyze); a message shows it as \xNN.
+_RAW_BYTE = re.compile("[" + chr(0xDC80) + "-" + chr(0xDCFF) + "]")
+
+
 class Finding:
     def __init__(self, severity, line, code, message):
         self.severity = severity
         self.line = line          # 1-based, or 0 for whole-file
         self.code = code          # short stable id, e.g. "goto-undefined"
-        self.message = message
+        self.message = _RAW_BYTE.sub(lambda m: "\\x%02x" % (ord(m.group()) - 0xDC00), message)
 
     def as_dict(self):
         return {
@@ -117,6 +121,7 @@ def strip_echoed(s):
     n = len(s)
     inq = False
     echoing = False
+    masked = []                     # the masked line, made once, on the first keyword
     while i < n:
         ch = s[i]
         if ch == "^" and not inq and i + 1 < n:
@@ -136,7 +141,7 @@ def strip_echoed(s):
             continue
         if not inq and not echoing:
             mm = KEYWORD_RE.match(s, i)
-            if mm and _cmd_pos(_mask_quoted(s[:i])):
+            if mm and _cmd_pos(_masked_prefix(s, i, masked)):
                 out.append(s[i:mm.end()])
                 if mm.group(1).lower() == "rem":
                     out.append(" " * (n - mm.end()))    # a rem runs to end of LINE
@@ -181,9 +186,29 @@ def _mask_quoted(s):
     return "".join(out)
 
 
+def _masked_prefix(s, i, cache):
+    """_mask_quoted(s[:i]), cut from one masking of the whole line (kept in `cache`, a list) so a
+    long line is not masked again at every keyword. The two differ only where a caret at i-1 would
+    escape s[i]; that prefix is masked on its own."""
+    if i and s[i - 1] == "^":
+        return _mask_quoted(s[:i])
+    if not cache:
+        cache.append(_mask_quoted(s))
+    return cache[0][:i]
+
+
+# The checks below look only at the end of a prefix: the command that holds a '(' starts after
+# the last & or |, and an if-condition, a do, an else or a redirect is far shorter than this. Cut
+# to it, so a line of 100,000 characters does not search its whole prefix at every '('.
+_PREFIX_TAIL = 4096
+
+
 def _cmd_pos(masked_prefix):
     """True if a command starts right after this (masked) prefix."""
-    return _at_command_position(REDIR_TAIL_RE.sub("", masked_prefix))
+    t = masked_prefix[-_PREFIX_TAIL:]
+    if "<" in t or ">" in t:            # the redirect pattern searches the whole tail: skip it when it cannot match
+        t = REDIR_TAIL_RE.sub("", t)
+    return _at_command_position(t)
 
 
 def _rem_at(s, j, masked_prefix):
@@ -192,14 +217,109 @@ def _rem_at(s, j, masked_prefix):
     return bool(mm) and mm.group(1).lower() == "rem" and _cmd_pos(masked_prefix)
 
 
-def label_of(line):
-    """If the line defines a label, return its (lowercased) name, else None.
-    `::` is a comment, not a label."""
-    s = line.lstrip()
-    if not s.startswith(":") or s.startswith("::"):
+# --- labels, the way goto and call find them (pitfall 10) ---------------------------------
+#
+# Measured on build 26100, one CRLF file per shape with `goto x` above it and the real `:x` below.
+# A line is a label when its FIRST character is a colon, or when its first character - any
+# character at all - is followed only by delimiters and then a colon: `.:x`, `x:x`, `x :x`, `(:x`,
+# `@ :x` and `   :x` define x, while `xx:x`, `@@:x`, `x.:x` and `  x:x` (blanks first, then one
+# character) define nothing. After the colon the same delimiters are skipped. A caret takes the next
+# character as it is, so that character neither ends the name nor is skipped, and `^^` is one
+# caret: `:Pa^use` is label pause, `:x^ y` and `:^^x` are not label x. The name ends at a space or
+# tab, `<`, `>`, `|`, `+`, `&`, `:` or CR and at nothing else, so `:x,y`, `:x;y`, `:x(` and `:x"`
+# are not label x, and goto and call compare it ignoring ASCII case only. cmd reads a line longer
+# than 8,191 bytes in 8,192-byte pieces, each looked at as a line of its own. The file is read as
+# UTF-8, the view of code page 65001, where the Unicode spaces below are delimiters too (27
+# candidates tried) and a character outside the BMP counts as two. Not modelled: 0xFF at 437 and
+# 0xA0 at 1252, and the one-byte-one-character reading of 437 for a non-ASCII first character.
+_LABEL_DELIMS = " \t,;=\x0b\x0c\r" + "".join(map(chr, (0x85, 0xA0, 0x1680, 0x180E, *range(0x2000, 0x200B),
+                                                        0x2028, 0x2029, 0x202F, 0x205F, 0x3000)))
+_LABEL_NAME_END = " \t<>|+&:\r"
+_LABEL_PIECE = 8192
+_ASCII_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _label_in(s):
+    """(name, shown) of the label that the text `s` starts, or None: `shown` is the name as cmd
+    reads it, `name` the same with A-Z folded, as goto and call compare it. A caret that ends the
+    line carries the name on into the next line, so it names no label this check can see."""
+    if not s:
         return None
-    m = re.match(r":([^\s:+;=,\)\(\]\[]+)", s)
-    return m.group(1).lower() if m else None
+    i = 0
+    if s[0] != ":":
+        if ord(s[0]) > 0xFFFF:          # two UTF-16 units: not "one character" to cmd
+            return None
+        i = 1
+        while i < len(s) and s[i] in _LABEL_DELIMS:
+            i += 1
+        if i >= len(s) or s[i] != ":":
+            return None
+    j = i + 1
+    while j < len(s) and s[j] in _LABEL_DELIMS:
+        j += 1
+    out = []
+    while j < len(s):
+        c = s[j]
+        if c == "^":
+            if j + 1 == len(s):
+                return None
+            out.append(s[j + 1])
+            j += 2
+            continue
+        if c in _LABEL_NAME_END:
+            break
+        out.append(c)
+        j += 1
+    shown = "".join(out)
+    return (shown.translate(_ASCII_FOLD), shown) if shown else None
+
+
+def label_of(line):
+    """The label cmd's goto and call find at the start of this line (A-Z folded), or None."""
+    d = _label_in(line)
+    return d[0] if d else None
+
+
+def label_shown(line):
+    """The label at the start of this line as cmd reads it, or None."""
+    d = _label_in(line)
+    return d[1] if d else None
+
+
+def is_classic_label(line):
+    """True for a label line a reader sees as one: blanks, a colon and the name right after it.
+    `: some text` is a label to cmd but reads as a comment, and `.:x` reads as anything but."""
+    s = line.lstrip(" \t")
+    return (len(s) > 1 and s[0] == ":" and s[1] not in _LABEL_DELIMS + _LABEL_NAME_END
+            and label_of(s) is not None)
+
+
+def routine_label(line):
+    """The label of a classic label line, which starts a routine, or None."""
+    return label_of(line) if is_classic_label(line) else None
+
+
+def label_defs(line):
+    """Every (name, classic) label this one line defines for goto and call: one at its start, and
+    one at the start of each later 8,192-byte piece of a long line (its bytes as UTF-8; a character
+    the boundary cuts counts as the piece's first character)."""
+    out = []
+    name = label_of(line)
+    if name is not None:
+        out.append((name, is_classic_label(line)))
+    if len(line) > _LABEL_PIECE // 4:          # shorter lines hold at most 8,192 bytes
+        pos, cut = 0, _LABEL_PIECE
+        for ci, ch in enumerate(line):
+            o = ord(ch)
+            n = 1 if o < 0x80 or 0xDC80 <= o <= 0xDCFF else len(ch.encode("utf-8", "surrogatepass"))
+            if pos + n > cut:                   # this character holds the piece's first byte
+                name = label_of(line[ci:])
+                if name is not None:
+                    out.append((name, False))
+                while cut < pos + n:
+                    cut += _LABEL_PIECE
+            pos += n
+    return out
 
 
 def is_computed_target(scan, m):
@@ -239,6 +359,24 @@ def check_encoding(raw, findings):
             "WARN", 0, "eol-lf",
             f"File uses LF line endings ({lone_lf} LF). Windows batch expects "
             f"CRLF; convert before shipping."))
+    elif lone_cr and not crlf:
+        findings.append(Finding(
+            "ERROR", 0, "eol-cr",
+            f"File uses CR-only line endings ({lone_cr} CR, no LF). cmd splits lines at LF "
+            f"only, so it reads the whole file as one line with the CRs dropped: "
+            f"'@echo off', 'echo A', 'echo B' printed 'offecho Aecho B' (measured). "
+            f"Convert to CRLF."))
+    if b"\x00" in raw:
+        first = raw[:raw.index(b"\x00")].count(b"\n") + 1
+        utf16 = raw.startswith((b"\xff\xfe", b"\xfe\xff"))
+        findings.append(Finding(
+            "WARN", first, "nul-byte",
+            f"{raw.count(bytes(1))} NUL byte(s), the first on this line"
+            f"{' - the file starts with a UTF-16 byte order mark' if utf16 else ''}. A goto "
+            f"whose search passed a line that starts with a NUL did not find its label, and one "
+            f"whose label had a NUL right after its colon never finished (measured). A UTF-16 "
+            f"save puts a NUL after every ASCII character and cmd cannot run the file: save it as "
+            f"ANSI or as UTF-8 without a BOM."))
     if raw.startswith(b"\xef\xbb\xbf"):
         findings.append(Finding(
             "WARN", 0, "bom",
@@ -319,7 +457,7 @@ def _line_start_depths(lines):
             continue
         m = _mask_quoted(ln)
         for k, ch in enumerate(m):
-            if ch in "rR" and _rem_at(ln, k, m[:k]):
+            if ch in "rR" and KEYWORD_RE.match(ln, k) and _rem_at(ln, k, m[:k]):
                 break
             if ch == "(" and _cmd_pos(m[:k]):
                 depth += 1
@@ -419,16 +557,29 @@ def _jumps(stmt):
     return False
 
 
-def check_labels(lines, findings):
-    """Duplicate labels, and goto/call targets with no matching label."""
-    labels = {}
-    for i, ln in enumerate(lines, 1):
-        name = label_of(ln)
-        if name is None:
-            continue
-        labels.setdefault(name, []).append(i)
+def _same_code(lines, a, b):
+    """True when landing on line a or on line b (1-based) runs the same code: both lines and every
+    line between them are blank, comments, or lines starting with a colon, which cmd skips."""
+    for k in range(min(a, b), max(a, b) + 1):
+        s = lines[k - 1].strip()
+        if s and not is_comment(s) and not s.startswith(":"):
+            return False
+    return True
 
-    for name, where in labels.items():
+
+def check_labels(lines, findings):
+    """Duplicate labels, goto/call targets with no matching label, and lines that cmd also reads as
+    a label the script jumps to. Labels are found by cmd's own rule (label_defs): a jump to a label
+    written `@:x` or `.:x` lands, and `call :Pause` does not find `:Pause,x`."""
+    labels = {}       # name -> lines: every place a goto or call can land
+    classic = {}      # name -> lines: the label lines a reader sees as labels
+    for i, ln in enumerate(lines, 1):
+        for name, is_classic in label_defs(ln):
+            labels.setdefault(name, []).append(i)
+            if is_classic:
+                classic.setdefault(name, []).append(i)
+
+    for name, where in classic.items():
         if len(where) > 1:
             findings.append(Finding(
                 "ERROR", where[1], "label-duplicate",
@@ -438,7 +589,8 @@ def check_labels(lines, findings):
                 f"where the jump is - fragile; rename so every label is unique."))
 
     goto_re = re.compile(r"(?i)\bgoto\b\s*:?\s*([A-Za-z0-9_.\-]+)")
-    call_re = re.compile(r"(?i)\bcall\b\s*:\s*([A-Za-z0-9_.\-]+)")
+    # cmd runs `call:x`, `call,:x`, `call;:x` and `call=:x` as `call :x` (measured)
+    call_re = re.compile(r"(?i)\bcall\b[\s,;=]*:\s*([A-Za-z0-9_.\-]+)")
     # What cmd does when a jump finds no label - measured, see pitfall 10.
     miss = {
         "goto": "When this line runs, cmd prints 'The system cannot find the batch "
@@ -448,6 +600,7 @@ def check_labels(lines, findings):
                 "label specified', sets errorlevel 1 and carries on with the next "
                 "line - the routine never runs.",
     }
+    jumps = []        # (line, kind, target) of every jump whose target is written out
     for i, ln in enumerate(lines, 1):
         if is_comment(ln):
             continue
@@ -470,10 +623,43 @@ def check_labels(lines, findings):
                             f"time, but no label starts with :{tgt}, so it cannot "
                             f"land whatever the variable holds. {miss[kind]}"))
                     continue
+                jumps.append((i, kind, tgt))
                 if tgt not in labels:
                     findings.append(Finding(
                         "ERROR", i, f"{kind}-undefined",
                         f"{kind} :{tgt} has no matching label. {miss[kind]}"))
+
+    # A line cmd also reads as a label - a comment written `: menu notes`, a `.:menu`, a piece of a
+    # long line - takes a goto or call meant for another line with that label when cmd's search
+    # reaches it first. The search starts after the jump's statement (after its whole ( ) block),
+    # runs to the end of the file and wraps to the top. A shadow that starts with a colon and that
+    # only blank, comment and colon lines separate from a classic label runs the same code either
+    # way, so it is left alone.
+    depth_at = _line_start_depths(lines)
+    stmt_end = list(range(len(lines) + 1))      # line -> last line of the statement it is in
+    for e in range(len(lines) - 1, 0, -1):
+        if depth_at[e] > 0 or _continues(lines[e - 1]):
+            stmt_end[e] = stmt_end[e + 1]
+    landed = {}       # (shadow line, name) -> jump lines that land there
+    for i, kind, tgt in jumps:
+        where = sorted(set(labels.get(tgt, ())))
+        if len(where) < 2:
+            continue
+        e = stmt_end[i]
+        first = next((k for k in where if k > e), where[0])
+        real = classic.get(tgt, [])
+        if first in real or any(_same_code(lines, first, c) for c in real):
+            continue
+        landed.setdefault((first, tgt), []).append(i)
+    for (k, name), froms in sorted(landed.items()):
+        others = [c for c in sorted(set(labels[name])) if c != k]
+        js = ", ".join(map(str, froms))
+        findings.append(Finding(
+            "WARN", k, "label-shadow",
+            f"The jump to :{name} on line{'s' if len(froms) > 1 else ''} {js} lands on this line, "
+            f"which cmd reads as label :{name} too (pitfall 10), not on line {others[0]}: the search "
+            f"for a label starts after the jump, runs to the end of the file and wraps, and reaches "
+            f"this line first. Reword or move the line so it is no label."))
 
     # A routine `call`ed from directly above its own label also runs a SECOND
     # time by fall-through - and that pass was not entered by `call`, so its
@@ -498,10 +684,13 @@ def check_labels(lines, findings):
         # `call :x & goto y`, `call :x || goto y` - the line transfers control itself
         if re.search(r"(?i)\b(goto|exit)\b", scan[m.end():]):
             continue
-        for nxt in lines[i:]:
+        for k in range(i, len(lines)):
+            nxt = lines[k]
             if not nxt.strip() or is_comment(nxt):
                 continue
-            if label_of(nxt) == tgt:
+            # cmd's search starts right below the call, so the first line it reads as the label
+            # is where the call lands, whatever the line looks like
+            if label_of(nxt) == tgt and is_classic_label(nxt):
                 findings.append(Finding(
                     "ERROR", i, "call-fallthrough",
                     f"call :{tgt} sits directly above :{tgt} with nothing "
@@ -511,6 +700,16 @@ def check_labels(lines, findings):
                     f"at top level that ends the whole batch and everything "
                     f"below it is unreachable - and any side effect inside "
                     f"runs twice. Add a `goto` past the routine."))
+            elif label_of(nxt) == tgt:
+                real = [c for c in classic.get(tgt, []) if c != k + 1]
+                missed = (f", not on the routine :{tgt} at line {real[0]}, which this call never "
+                          f"reaches" if real else "")
+                findings.append(Finding(
+                    "ERROR", i, "call-fallthrough",
+                    f"call :{tgt} lands on line {k + 1}, the first line below it, which cmd reads "
+                    f"as label :{tgt} (pitfall 10){missed}. The code below that line runs for the "
+                    f"call and then again by fall-through, and that second pass's `exit /b` leaves "
+                    f"the context the `call` line runs in. Reword line {k + 1} so it is no label."))
             break
 
     # The general case (pitfall 29): a routine that is `call`ed elsewhere is RUN INTO when the
@@ -534,7 +733,7 @@ def check_labels(lines, findings):
                 called.add(tgt)
     depth_at = _line_start_depths(lines)
     for i, ln in enumerate(lines, 1):
-        name = label_of(ln)
+        name = routine_label(ln)
         if name is None or name not in called:
             continue
         j = i - 1
@@ -557,7 +756,7 @@ def check_labels(lines, findings):
         m = call_re.search(strip_echoed(lines[j - 1]))
         if m and m.group(1).lower() == name:
             continue
-        shown = re.match(r":([^\s:+;=,\)\(\]\[]+)", ln.lstrip()).group(1)
+        shown = label_shown(ln)
         findings.append(Finding(
             "WARN", i, "run-into-call",
             f":{shown} is a `call`ed routine, and the statement on line {j} above it can end "
@@ -594,9 +793,20 @@ def _at_command_position(prefix):
     p = prefix.rstrip()
     if p == "" or p.endswith(("&", "|", "(", "@")):
         return True
-    if re.search(r"(?i)\b(do|else|in)$", p):
-        return True
-    return bool(IF_COND_RE.search(p))
+    p = p[max(p.rfind("&"), p.rfind("|")) + 1:][-_PREFIX_TAIL:]   # this command's own text
+    for w in ("do", "else", "in"):      # ends with the word do, else or in
+        if p[-len(w):].lower() == w and not (p[-len(w) - 1:-len(w)].isalnum() or p[-len(w) - 1:-len(w)] == "_"):
+            return True
+    # IF_COND_RE.search(p), tried only where a word `if` starts: a match must begin at one and run
+    # to the end, so the first that does, from the right, decides
+    low = p.lower()
+    k = len(low)
+    while True:
+        k = low.rfind("if", 0, k)
+        if k < 0:
+            return False
+        if not (low[k - 1:k].isalnum() or low[k - 1:k] == "_") and IF_COND_RE.match(p, k):
+            return True
 
 
 def check_blocks(lines, findings):
@@ -644,7 +854,7 @@ def check_blocks(lines, findings):
     for i, ln in enumerate(lines, 1):
         if depth > 0 and rem_stack and re.match(r"(?i)\s*@?rem(\s|$)", ln):
             rem_stack[-1].append(i)
-        if is_comment(ln) or label_of(ln) is not None:
+        if is_comment(ln) or ln.lstrip().startswith(":"):
             # `::` is a label, not a comment keyword. Inside an open block cmd
             # parses the line after a label as a command, so a second `::` prints
             # "The system cannot find the drive specified." and a `::` right
@@ -706,7 +916,9 @@ def check_blocks(lines, findings):
                         f"\"was unexpected at this time.\" - escape literal "
                         f"parens as ^( ^)."))
                     closed = False
-            if _rem_at(s, j, "".join(pre)):
+            # the prefix is joined only where a rem can start: joining it at every character made a
+            # 100,000-character line take some 40 s
+            if c in "rR@" and KEYWORD_RE.match(s, j) and _rem_at(s, j, "".join(pre)):
                 # A rem: the rest of the LINE is comment, parens and separators included.
                 # On an INLINE rem, a ')' in it that is not the comment's own is the one
                 # that was meant to close the block - and cmd never sees it. (A line-leading
@@ -735,10 +947,10 @@ def check_blocks(lines, findings):
                                 break
                 break
             if c == "(":
-                if _at_command_position("".join(pre)):
+                if _at_command_position("".join(pre[-_PREFIX_TAIL:])):
                     depth += 1
                     rem_stack.append([])
-                    p_open = "".join(pre).rstrip()
+                    p_open = "".join(pre[-_PREFIX_TAIL:]).rstrip()
                     pipe_in.append(p_open.endswith("|") and not p_open.endswith("||"))
                     cmd_text = []
                 elif depth > 0 and pend_line is None:
@@ -776,7 +988,7 @@ def check_blocks(lines, findings):
                         # close position, it's the accidental early terminator:
                         # the block's real ')' (often ') > file' on its own
                         # line) never runs and output truncates here.
-                        p = "".join(pre).rstrip()
+                        p = "".join(pre[-_PREFIX_TAIL:]).rstrip()
                         structural = (p == "" or p.endswith(("&", "|", "(")))
                         if not structural:
                             where = ("this line" if pend_line == i
@@ -1007,7 +1219,7 @@ def check_setp_stale(lines, findings):
     blocks = []
     cur, cur_start = [], 1
     for i, ln in enumerate(lines, 1):
-        if label_of(ln) is not None and cur:
+        if routine_label(ln) is not None and cur:
             blocks.append((cur_start, cur))
             cur, cur_start = [], i
         cur.append(ln)
@@ -1160,7 +1372,7 @@ def check_pipe_validate(lines, findings):
         if ops and quote:
             guards.add(lbl.lower())
     for ln in lines:
-        lb = label_of(ln)
+        lb = routine_label(ln)
         if lb is not None:
             _close(cur, body)
             cur, body = lb, []
@@ -1169,7 +1381,8 @@ def check_pipe_validate(lines, findings):
     _close(cur, body)
 
     guard_call = re.compile(
-        r"(?i)\bcall\s+:(%s)\s+\"?([A-Za-z_][A-Za-z0-9_]*)" % "|".join(re.escape(g) for g in guards)
+        # cmd runs `call:Guard VAR` and `call,:Guard VAR` as well as `call :Guard VAR`
+        r"(?i)\bcall[\s,;=]*:(%s)\s+\"?([A-Za-z_][A-Za-z0-9_]*)" % "|".join(re.escape(g) for g in guards)
     ) if guards else None
 
     for i, ln in enumerate(lines, 1):
@@ -1183,9 +1396,9 @@ def check_pipe_validate(lines, findings):
             # Look back to the start of the routine (capped) for a guard on THIS variable.
             protected = False
             for k in range(i - 2, max(-1, i - 26), -1):
-                if label_of(lines[k]) is not None:
+                if routine_label(lines[k]) is not None:
                     break
-                g = guard_call.search(lines[k])
+                g = guard_call.search(strip_echoed(lines[k]))   # an echoed call guards nothing
                 if g and g.group(2).lower() == var.lower():
                     protected = True
                     break
@@ -1265,13 +1478,13 @@ def check_shift_selfpath(lines, findings):
       and these scripts are full of them. Blank the %VAR% references first,
       then look for what is left.
     """
-    labels = {label_of(ln) for ln in lines} - {None}
+    labels = {routine_label(ln) for ln in lines} - {None}
     call_targets = set()
     for ln in lines:
         if is_comment(ln):
             continue
         scan = strip_quoted(strip_echoed(ln))
-        for m in re.finditer(r"(?i)\bcall\b\s*:\s*([A-Za-z0-9_.\-]+)", scan):
+        for m in re.finditer(r"(?i)\bcall\b[\s,;=]*:\s*([A-Za-z0-9_.\-]+)", scan):
             tgt = m.group(1).lower()
             if is_computed_target(scan, m):
                 # `call :walk_%MODE%` can land on any label starting with walk_
@@ -1284,7 +1497,7 @@ def check_shift_selfpath(lines, findings):
     for i, ln in enumerate(lines, 1):
         if is_comment(ln):
             continue
-        nm = label_of(ln)
+        nm = routine_label(ln)
         if nm is not None:
             cur_label = nm
             continue
@@ -1370,6 +1583,7 @@ def echoed_texts(s):
     i, n = 0, len(s)
     inq = False
     cur = None
+    masked = []                     # the masked line, made once, on the first keyword
     while i < n:
         ch = s[i]
         if cur is not None:
@@ -1412,7 +1626,7 @@ def echoed_texts(s):
             continue
         elif not inq:
             mm = KEYWORD_RE.match(s, i)
-            if mm and _cmd_pos(_mask_quoted(s[:i])):
+            if mm and _cmd_pos(_masked_prefix(s, i, masked)):
                 if mm.group(1).lower() == "rem":
                     break                      # the rest of the line is a comment
                 i = mm.end() + 1               # the delimiter is not printed
@@ -1441,8 +1655,9 @@ def check_call_reparse(lines, findings):
     variable NAME (call :apply VAR) are the safe shapes. A direct call in this file
     (call :x "!v!") has the same problem but is only a bug when the value can hold %
     or ^, which a lint cannot know - that one stays a review rule."""
+    # cmd runs `call:apply` and `call,:apply` as well as `call :apply`; a file target needs a delimiter
     call_rx = re.compile(
-        r'(?i)(?:^|(?<=[\s&(]))@?call\s+(:[^\s"&|<>()]+|"[^"]*\.(?:bat|cmd)"|[^\s"&|<>()]+\.(?:bat|cmd))')
+        r'(?i)(?:^|(?<=[\s&(]))@?call(?:[\s,;=]+|(?=:))(:[^\s"&|<>()]+|"[^"]*\.(?:bat|cmd)"|[^\s"&|<>()]+\.(?:bat|cmd))')
     exp_rx = re.compile(
         r"%%?~?[A-Za-z_][A-Za-z0-9_#$.\-\[\]]*(?::[^%]*)?%%?"      # %v% %%v%% %v:~0,5%
         r"|(?:\^+)?![A-Za-z_][A-Za-z0-9_#$.\-\[\]]*(?::[^!]*)?(?:\^+)?!"  # !v! ^!v^!
@@ -1641,12 +1856,16 @@ def analyze(path):
     raw = Path(path).read_bytes()
     findings = []
     check_encoding(raw, findings)
-    text = raw.decode("utf-8", errors="replace")
+    # A byte that is not UTF-8 becomes a character of its own (a lone surrogate), so two labels that
+    # differ only in such bytes stay two labels, as they are to cmd; with errors="replace" every one
+    # was the same U+FFFD.
+    text = raw.decode("utf-8", errors="surrogateescape")
     lines = text.replace("\r\n", "\n").split("\n")
     for chk in CHECKS:
         chk(lines, findings)
     findings.sort(key=lambda f: (SEVERITIES.index(f.severity), f.line))
-    return findings, len(lines)
+    # the split leaves an empty element after a final line ending, which is no line
+    return findings, len(lines) - 1 if text.endswith("\n") else len(lines) if text else 0
 
 
 def main():
@@ -1659,6 +1878,10 @@ def main():
     ap.add_argument("--only", default="",
                     help="comma-separated severities to show (e.g. ERROR,WARN)")
     args = ap.parse_args()
+    # a message may quote a byte that is not UTF-8, or text the console's code page lacks: print it
+    # escaped rather than stop on UnicodeEncodeError
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
 
     show = set(s.strip().upper() for s in args.only.split(",") if s.strip()) \
         or set(SEVERITIES)

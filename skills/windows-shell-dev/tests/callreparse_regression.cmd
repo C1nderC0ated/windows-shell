@@ -32,6 +32,9 @@ rem --- MUSTFLAG: inside a block redirected as a whole, the line has no redirect
     echo if defined APPLY_CMD call :apply "!_val!" & rem MUSTFLAG
 ) >> "%_out%"
 
+rem --- MUSTFLAG: cmd runs call:apply without the blank, so it is a call line too ---
+>>"%_out%" echo call:apply "!_val!" & rem MUSTFLAG
+
 rem --- SAFE: the fix - the value goes into a set line and the call is bare ---
 >>"%_out%" echo set "APPLY_CMD=settings put %_ns% %_key% '!_e!'"
 >>"%_out%" echo call :do_cmd & rem SAFE: bare call
@@ -50,6 +53,9 @@ rem --- SAFE: a literal percent, written %% ---
 
 rem --- SAFE: prose that starts with Call is not a call line ---
 echo Call support at %PHONE% if the restore fails. & rem SAFE: prose
+
+rem --- SAFE: prose with "Call:" and a blank after the colon names no label ---
+echo Call: %PHONE% if the restore fails. & rem SAFE: prose with a colon
 
 rem --- SAFE: a direct call in THIS file is a review rule, not this check ---
 call :apply "!_val!" & rem SAFE: direct call

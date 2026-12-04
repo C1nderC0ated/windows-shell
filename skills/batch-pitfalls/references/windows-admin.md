@@ -255,6 +255,25 @@ Hand "could not look" back as its own result and print a `[FAIL]` that names the
 throws when the service is down, so `Stop` covers it too. The `Get-ScheduledTask ...
 SilentlyContinue` lookup earlier in this entry has the same shape.
 
+**`Get-WinEvent -FilterHashtable` answers a log it may not read as a log without events.**
+Measured on 5.1.26100 under a basic-user token (Administrators deny-only, not in Event Log
+Readers): `Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624} -MaxEvents 1` raised
+`NoMatchingEventsFound`, thrown under `-ErrorAction Stop`, the same error as the readable System
+log queried for an Id it never logged, and a hashtable naming Security and System returned the
+readable log's events with no error at all. Only the unreadable log is masked:
+`Get-WinEvent -LogName Security` threw `UnauthorizedAccessException`, and a missing log in the
+hashtable a terminating `EventLogException`. Read with `EventLogReader`, whose constructor throws
+`UnauthorizedAccessException` for a log the token may not read and `EventLogNotFoundException` for a
+missing one, while `ReadEvent()` returns `$null` when nothing matches, and hand the three back apart:
+
+```powershell
+$q = [System.Diagnostics.Eventing.Reader.EventLogQuery]::new('Security', [System.Diagnostics.Eventing.Reader.PathType]::LogName, '*[System[EventID=4624]]')
+try   { $r = [System.Diagnostics.Eventing.Reader.EventLogReader]::new($q); $ev = $r.ReadEvent(); $r.Dispose() }
+catch [UnauthorizedAccessException] { ... }                                   # could not read
+catch [System.Diagnostics.Eventing.Reader.EventLogNotFoundException] { ... }  # no such log
+# $null -eq $ev: read, and nothing matched
+```
+
 ---
 
 ## 21. A CIM namespace is only as good as its worst provider

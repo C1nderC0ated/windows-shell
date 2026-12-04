@@ -1,6 +1,6 @@
 # Control flow, exit codes and input
 
-Labels, goto and call, `shift` and `%0`, errorlevel and exit codes, set /p and choice, set /a, for loops, wildcards in names, picking the newest version folder, finding a command (the current folder before PATH), and cleanup commands that report the wrong thing. Part of the `batch-pitfalls` catalog; the numbers are the catalog's own.
+Labels, goto and call, `shift` and `%0`, errorlevel and exit codes, set /p and choice, keys typed ahead, set /a, for loops, wildcards in names, picking the newest version folder, finding a command (the current folder before PATH), starting a program that is missing, a batch file rewritten or relaunched while it runs, and cleanup commands that report the wrong thing. Part of the `batch-pitfalls` catalog; the numbers are the catalog's own.
 
 ## Contents
 
@@ -26,6 +26,10 @@ Labels, goto and call, `shift` and `%0`, errorlevel and exit codes, set /p and c
 84. [A first `for /f` line of about 8,200 characters prints the environment and leaves the loop's `setlocal` open](#84-a-first-for-f-line-of-about-8200-characters-prints-the-environment-and-leaves-the-loops-setlocal-open)
 95. [`choice` returns 255 at end of input, and `if errorlevel` reads it as the last answer](#95-choice-returns-255-at-end-of-input-and-if-errorlevel-reads-it-as-the-last-answer)
 100. [`forfiles` exits 1 for "no file matched" and for an error alike, and `/d` compares calendar dates](#100-forfiles-exits-1-for-no-file-matched-and-for-an-error-alike-and-d-compares-calendar-dates)
+118. [A batch file rewritten while it runs is read on from the old byte offset](#118-a-batch-file-rewritten-while-it-runs-is-read-on-from-the-old-byte-offset)
+119. [Keys typed ahead stay queued for `set /p`, while `choice`, `pause` and `timeout /t 0 /nobreak` drop them](#119-keys-typed-ahead-stay-queued-for-set-p-while-choice-pause-and-timeout-t-0-nobreak-drop-them)
+120. [A batch that relaunches itself runs the lines above its relaunch gate twice](#120-a-batch-that-relaunches-itself-runs-the-lines-above-its-relaunch-gate-twice)
+121. [`start` with a program that cannot be found waits on a message box](#121-start-with-a-program-that-cannot-be-found-waits-on-a-message-box)
 
 ---
 
@@ -123,16 +127,58 @@ the user actually sees:
 - `call :typo` prints the same error, sets errorlevel 1 and carries on with the
   next line — the menu option "does nothing" apart from that one error line.
 
+**What cmd counts as a label.** More lines than a search for `^:` finds, and fewer names. cmd
+splits the file at LF only, and `goto` and `call` take a line as a label when its first character
+is `:`, or when its first character, whatever it is, is followed only by delimiters before the
+colon: space, tab, `,` `;` `=`, VT, FF or a lone CR, plus 0xFF at code page 437, 0xA0 at 1252, and
+at 65001 NBSP, U+3000 and the other Unicode spaces U+0085, U+1680, U+180E, U+2000 to U+200A,
+U+2028, U+2029, U+202F and U+205F (27 candidates tried). That character is the line's very first:
+blanks and then `x:x` define nothing. At 65001 a multi-byte character counts as one, but one
+outside the BMP counts as two; at 437 every byte is a character. After the colon the same
+delimiters are skipped. The name then ends at a space or tab, `<`, `>`, `|`, `+`, `&`, `:` or CR,
+and at nothing else, so `,` `;` `=` `.` `-` `(` `)` `"` `!` `%`, VT and FF stay in it. A caret
+takes the next character as it is: that character neither ends the name nor is skipped, and `^^`
+is one caret, so `:Pa^use` is label `Pause`, `:x^ y` is not label `x`, and `:^^x` is label `^x`.
+The match folds A-Z only: a name that differs in the case of a non-ASCII letter is another label.
+Measured on build 26100 at code page 437 unless named, one CRLF file per shape, with `goto x`
+above the shape and the real `:x` below it (`<CR>` is a lone CR, `<TAB>` a tab):
+
+| `goto x` jumped to | `goto x` went on to the real `:x` |
+|---|---|
+| `.:x`, `x:x`, `x :x`, `(:x`, `":x`, `@:x`, `%:x`, `&:x`, `\|:x`, `):x`, `,:x`, `x;:x`, `x=:x`, `<TAB>:x`, `x<CR>:x`, `@ :x`, `^ :x`, three blanks and `:x` | `xx:x`, `ab:x`, `@@:x`, `x::x`, `x.:x`, `x!:x`, `x@:x`, `x):x`, `^^:x`, two blanks and `x:x`, `<TAB>x:x`, `xx<CR>:x`, `echo x<CR>:x` |
+| `: x`, `:,x`, `:;x`, `:=x`, `:^x`, `:X`, `:<CR>x`, `:x y`, `:x<TAB>y`, `:x+y`, `:x:y`, `:x&y`, `:x<y`, `:x>y`, `:x\|y`, `:x ^` | `:x.y`, `:x-y`, `:x,y`, `:x;y`, `:x=y`, `:x(`, `:x)y`, `:x"`, `:x!y`, `:x%y`, `:+x`, `:&x`, `: :x`, `:x^ y`, `:x^&y`, `:^ x`, `:^^x`, `:x^` ending the line |
+
+`call :Pause` found `:Pa^use`, and printed the error above with only `:Pause,x`, `:Pause(` or
+`:Pa^^use` in the file. A line over 8,191 bytes is read in pieces of 8,192 bytes of the file: a
+`:x` 8,192 or 8,193 characters into an ASCII `rem`, `::` or `echo` line, or 16,384 or 16,385 into
+an `echo` line, took the jump from the real label, and so did one 8,192 bytes into a line that held
+ten two-byte characters (8,182 characters in), at 437 and at 65001. Falling into a label-shaped
+line runs it: `.:x`, `x:x` and `":x` printed `The system cannot find the drive specified.`, and
+`x :y` printed `'x' is not recognized...`.
+
 **Detection.** `goto-undefined` / `call-undefined` (ERROR) and `label-duplicate`
 (ERROR). These are provably wrong from static reading and should always be zero
 before shipping. A computed target (`goto :do_%CHOICE%`) is judged by its fixed
 prefix: it is reported only when no label starts with `do_`, because only then
 does it fail whatever the variable holds. Guarded by
-`tests/computed_jump_regression.cmd`.
+`tests/computed_jump_regression.cmd`. The analyzer finds labels by cmd's rule above, pieces of
+long lines included, so a jump to `@:x` lands and a `call :Pause` with only `:Pause,x` in the file
+is reported. A line that only cmd reads as a label, such as a comment written `: menu notes` or a
+`.:menu`, is `label-shadow` (WARN) where a jump's search reaches it before the real label: the
+search starts after the jump's statement, runs to the end of the file and wraps. Such a comment
+right above or below the real label is left alone, since landing on either runs the same code. A
+`call :x` whose next line that is not blank or a comment is such a line lands on it, which is
+`call-fallthrough` (pitfall 29). `label-duplicate` counts only label lines a reader sees as labels.
+The analyzer reads the file as UTF-8, the view of code page 65001, with each byte that is not UTF-8
+kept as a character of its own, so labels that differ only in such bytes stay apart. It takes the
+65001 delimiters at every code page, and does not model 0xFF at 437, 0xA0 at 1252 or a non-ASCII
+first character at 437. Guarded by `tests/labelrule_regression.cmd`.
 
 **Fix.** Rename to resolve the typo or the collision. Re-run the analyzer after
 *every* edit so a rename never leaves a dangling jump. `goto :eof` is a built-in
-and always valid.
+and always valid. Check labels and duplicates by cmd's rule above, on the file's bytes split at
+LF; the simplest guard is a script of printable ASCII, tab and CRLF with no line over 8,191
+bytes.
 
 ---
 
@@ -194,8 +240,10 @@ returns from *that* routine instead). Side effects inside the routine happen twi
 device picker prompted twice before quitting.
 
 **Detection.** Lintable, and now checked: `analyze_batch.py` reports `call-fallthrough`
-(ERROR) when the first non-blank, non-comment line after a `call :X` *is* `:X`. Guarded by
-`tests/callfall_regression.cmd`. Only that unambiguous shape is flagged - with anything
+(ERROR) when the first non-blank, non-comment line after a `call :X` *is* `:X`, or any line cmd
+reads as label `X` (pitfall 10): a comment written `: X notes` there takes the call, and the routine
+`:X` further down never runs. Guarded by `tests/callfall_regression.cmd` and
+`tests/labelrule_regression.cmd`. Only that unambiguous shape is flagged - with anything
 executable in between the author plainly meant control to arrive there, and guessing would
 only add noise. Re-run against the pre-fix source of the script this came from and it fires
 on the exact line.
@@ -790,7 +838,8 @@ run and does not error. Measured 2026-10-30. That loop does not need a guard aga
 backwards.
 
 **Fix.** Put a routine that every prompt calls right after its caller, so the call scans a few
-lines forward. Write a bounded wait as one `for /l` in a called routine that leaves with `exit /b`:
+lines forward. Write a short bounded wait as one `for /l` in a called routine that leaves with
+`exit /b`:
 
 ```bat
 :_animWait
@@ -798,9 +847,46 @@ for /l %%i in (1,1,3000) do if not exist "!_AN!\%~1" exit /b 0
 exit /b 1
 ```
 
-Size the count by the step: an `if exist` on a file that is still there cost about 110 µs on the
-test PC, so 3000 looks are about a third of a second, while the silent tail after an early exit is
-a few milliseconds.
+An `if exist` on a file that is still there cost about 110 µs on the test PC, so 3000 looks are
+about a third of a second there, and the silent tail after an early exit is a few milliseconds.
+
+**A count is not a duration.** The cost of a look moves with the load. Measured on build 26100 in
+a hidden console, 60,000 looks on a missing file took 7.6 to 8.7 s in one set of runs and 9.9 to
+37.5 s in another at 56-100% CPU load. A wait of seconds, such as for a helper's ready file, needs
+more:
+
+- Bound it by the clock. Read hundredths since midnight from `!time!`'s digit positions after
+  `set "TIME="`: an inherited `TIME` variable freezes `!time!` (pitfall 35), and two reads 0.3 s
+  apart under `TIME=12:00:00,00` were the same. Put a 1 in front of each pair and take 100 off,
+  because `set /a 08` is `Invalid number` (a leading 0 means octal); ` 8:09:07,08` then gives
+  2934708. Only the `HH:MM:SS,cc` layout was tried. Keep a backstop for a clock that does not move.
+- Leave through nested loops, each behind a flag. From the file appearing to cmd's exit, one flat
+  `for /l (1,1,60000)` left with `exit /b 0` took 62-79 ms, because its remaining passes still
+  run; two levels of 600 and 100, each behind `if not defined _h`, took 5-8 ms, in 6 of 6 pairs at
+  about 17% load.
+- Sleep with `ping -n 2 127.0.0.1 >nul`, about a second in an earlier measurement, with stdin
+  closed too. `timeout /t 2 <nul` exits at once: `ERROR: Input redirection is not supported`.
+- Have the helper write `failed` as well as `ready`, and look for both, so a failure ends the wait
+  instead of the bound.
+
+```bat
+set "TIME="
+set "_t=!time: =0!"
+set /a "_cs=((1!_t:~0,2!-100)*3600+(1!_t:~3,2!-100)*60+(1!_t:~6,2!-100))*100+1!_t:~9,2!-100"
+set "_h="
+:: the counts are only a backstop; the deadline check (a fresh _cs per outer pass) is not shown
+for /l %%o in (1,1,600) do if not defined _h for /l %%i in (1,1,100) do if not defined _h if exist "!_AN!\ready" set "_h=1"
+```
+
+A helper that writes its marker with `[IO.File]::WriteAllText` needs a cmdlet behind it:
+Constrained Language Mode refuses the method (`Cannot invoke method. Method invocation is supported
+only on core types in this language mode.`), and `Set-Content -LiteralPath` wrote the marker. Tried
+only with `$ExecutionContext.SessionState.LanguageMode='ConstrainedLanguage'` set in the session,
+not under an App Control or AppLocker policy:
+
+```powershell
+catch{try{[IO.File]::WriteAllText($p,'')}catch{try{Set-Content -LiteralPath $p -Value ''}catch{}}}
+```
 
 ---
 
@@ -915,5 +1001,179 @@ date comparison. The default `/m` mask is `*` (`forfiles /?`).
 
 **Fix.** Log the exit code and do not count it; count what `if exist` afterwards disproves (pitfall 55);
 word the screen "N days old or older (by date)", or accept the day-based reading knowingly.
+
+---
+
+## 118. A batch file rewritten while it runs is read on from the old byte offset
+
+**Symptom.** A script waits on a child (a session it starts, an installer, a copy of itself), its
+file is rewritten meanwhile, and when the child ends the script goes wrong: `'o' is not recognized
+as an internal or external command`, a piece of some line run as a command, or the child started a
+second time. A script deleted meanwhile ends with `The batch file cannot be found.` and exit code 1.
+
+**Cause.** cmd keeps only a byte offset into a running batch file and reads each next line from the
+file when it needs it. Measured on build 26100: `parent.cmd` ran `echo A`, `cmd /d /c child.cmd`,
+`echo B`, `echo C` and `exit /b 0`, and the child replaced it with `copy /y` from a new version with
+a pad line on top and `NEW-` markers:
+
+| New version | The parent, after the child |
+|---|---|
+| a 34-byte pad | printed `NEW-A`, started the child again, then `NEW-B` and `NEW-C` |
+| a 40-byte pad | `'o' is not recognized...`, then `NEW-A` and the child again |
+| no pad, the same length, `B` and `C` changed to `Q` and `R` | printed `Q` and `R` |
+
+cmd reads a `( )` block, and one line with its `&` chain, whole before it runs it. With the child,
+`echo B`, `echo C` and `exit /b 0` in one block, pads of 1, 34, 40, 78 and 119 bytes, a same-length
+version and an appended tail all gave `B`, `C` and exit 0; with the `exit /b` after the block's `)`,
+the parent read stale lines again. No block survives a deleted file: the next line read, `goto :eof`
+or `exit /b` printed `The batch file cannot be found.`, and a block ending in `exit /b 7` exited 1.
+
+**Fix.** Never rewrite, patch or merge into a batch file that is running; work on a copy. Put the
+launch of a child the script waits on and everything after it, `exit /b` included, in one block, or
+on the launching line. A routine that launches the child needs its own lines after the child in a
+block as well, and the caller's exit on the `call` line: `call :run & if defined RC exit /b !RC!`.
+With a plain `:run`, that line read stale lines and exited with the new file's value.
+
+```bat
+:: before - echo B and exit /b are read from the file after the child ends
+cmd /d /c child.cmd
+echo B
+exit /b 0
+
+:: after - the block is read whole before the child starts
+(
+    cmd /d /c child.cmd
+    echo B
+    exit /b 0
+)
+```
+
+---
+
+## 119. Keys typed ahead stay queued for `set /p`, while `choice`, `pause` and `timeout /t 0 /nobreak` drop them
+
+**Symptom.** A question is answered before it is shown: a key pressed while the step before was
+still working becomes the answer to the next `set /p`. Keys typed ahead at a `choice` vanish
+instead, and the prompt waits.
+
+**Cause.** The console input buffer outlives each program, so keys queued while one program runs
+wait for the next one that reads, and each reader treats them its own way. Measured on build 26100
+in a windowless console, with the keys written into its input buffer (`WriteConsoleInput`), not
+typed:
+
+| Reader | Keys queued before it started |
+|---|---|
+| `set /p` | taken as if typed at its prompt: `y` Enter `n` Enter answered two prompts in turn, shown as `Q1? y` and `Q2? n`. A queued Esc cleared only the line before it: Esc `ab` Enter gave `ab`, `ab` Esc `cd` Enter gave `cd` |
+| `choice` | dropped, with and without `/t`; it waited for a new key or its timeout. Of two keys that came while it waited, it took the first and dropped the second |
+| `pause` | dropped; it waited for a new key |
+| `timeout /t 0 /nobreak` | dropped; it returned 0 at once |
+| `chcp`, `mode con`, `cls`, `title`, `cmd /d /c rem`, `reg query`, `whoami`, `forfiles`, `fltmc`, `powershell -NoProfile -NonInteractive -Command exit` | left, all six key records |
+
+`timeout` also refuses redirected input: with stdin from `nul` or a pipe it printed
+`ERROR: Input redirection is not supported, exiting the process immediately.` and set errorlevel 1
+(pitfall 61). In a windowless console it ran.
+
+**Fix.** Drop type-ahead on purpose where an early key would do harm: before the first menu and
+before a risky question, not before every prompt (twelve calls took 1.48 s in one run). One line
+drops the keys and also tells a console from input redirected from `nul` or a pipe:
+
+```bat
+timeout /t 0 /nobreak >nul 2>&1 || goto :no_console
+```
+
+A child that reads the keyboard is pitfall 93; a variable left over from the last `set /p` is
+pitfall 4.
+
+---
+
+## 120. A batch that relaunches itself runs the lines above its relaunch gate twice
+
+**Symptom.** A script that restarts itself in a fresh `cmd` in the same console asks its first
+question twice, and an answer typed ahead for a later question is used up there. Or it relaunches
+without end, or runs nothing when started by its quoted name from another folder.
+
+**Cause.** The first `cmd` runs everything above the gate and relaunches; the second runs it all
+again. Measured on build 26100 in a windowless console, with `set /a CNT+=1` and a question above
+the gate:
+
+```bat
+set /p "ANS=Continue? (Y/N): "
+if not defined RL_MARK (
+    set "RL_MARK=1"
+    cmd /d /s /c ""%~f0" %*"
+    exit /b
+)
+set "RL_MARK="
+```
+
+- The question was asked twice. With three answers written into the console's input before the
+  start, the first cmd's top took the first, the second cmd's top the second, and the body's
+  question the third (pitfall 119). The second cmd inherits the first one's environment as it
+  stands: `CNT` was 1 in the first and 2 in the second.
+- With the marker cleared above the gate, by `set "RL_MARK="` or by
+  `for /f "delims==" %%v in ('set RL_') do set "%%v="`, every cmd relaunched again, until a cap in
+  the probe stopped it.
+- `%~f0` is built from the name the script was started by. Started as `"relA.cmd"`, quoted, from
+  another folder through PATH, it named `relA.cmd` in the current folder: the relaunch printed
+  `is not recognized as an internal or external command`, and nothing below the gate ran.
+  Unquoted, it was right. Started as `"relA"`, quoted and without the extension, it named a file
+  `relA` that does not exist; the relaunch still worked from the script's own folder and failed
+  through PATH.
+
+**Fix.** Keep the top free of questions, output and changes, and set what it reads rather than
+trust it to be unset. Set the marker only in the relaunch and clear it only at the gate. Test
+`if exist "%~f0"` first, and when it fails, run in place and say why:
+
+```bat
+if not exist "%~f0" (echo script path not found, running in place & goto :body)
+if not defined RL_MARK (
+    set "RL_MARK=1"
+    cmd /d /s /c ""%~f0" %*"
+    exit /b
+)
+set "RL_MARK="
+:body
+set /p "ANS=Continue? (Y/N): "
+```
+
+Measured: the quoted start through PATH and the quoted start without the extension printed the
+message and ran the body once. The relaunch and its `exit /b` share one block because the first cmd
+reads its file again when the second ends (pitfall 118). An elevation check around a relaunch is
+pitfall 104.
+
+---
+
+## 121. `start` with a program that cannot be found waits on a message box
+
+**Symptom.** On a PC without an optional helper's program, a batch that starts the helper with
+`start "" /b` and waits for its ready file sits out its whole bound, or never moves on. In an
+unattended run, or on a desktop nobody watches, nothing says why.
+
+**Cause.** `start` does not fail on a program it cannot find: Windows shows a modal "cannot find"
+message box. Measured earlier on build 26100, on a separate hidden desktop:
+`start "" /b nosuchprog -Command "exit 0" <nul >nul 2>&1` had not returned after 60 s (2 of 2
+runs), and a second probe found the box, a `#32770` dialog titled with the program's name with an
+OK button, and `start` still waiting after 5 s. Only `start "" /b` was tried, not `start /min` or
+`start /min /wait`.
+
+**Fix.** Look an optional tool up before each `start`, and leave the feature off when it is
+missing:
+
+```bat
+:: before - when powershell.exe cannot be found, start waits on a message box
+start "" /b powershell -NoProfile -NonInteractive -Command "..."
+
+:: after
+for %%x in (powershell.exe) do if "%%~$PATH:x"=="" goto :no_helper
+start "" /b powershell -NoProfile -NonInteractive -Command "..."
+```
+
+The lookup cost 0.4 to 1.1 ms in a fresh cmd (paired medians of 30 runs). It searches PATH only,
+which is narrower than cmd's own search: it skips the current folder (pitfall 47), it came back
+empty for a program in a quoted PATH entry that cmd still ran, and it does not read App Paths
+(`start` with a program found only there was not tried). So
+it can turn a feature off on a PC where the tool would have run, but it never starts a missing one.
+Never let a test start a program that does not exist: on a test desktop nobody closes the box. A
+hidden child that asks a question is pitfall 45.
 
 ---

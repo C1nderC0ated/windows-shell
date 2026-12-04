@@ -99,6 +99,10 @@ rem  does NOT count and the probe after it is still a finding.
 call :_weakchk PARTIAL || goto :eof
 rem  FLAG:pipe-validate
 echo(!PARTIAL!| findstr /r /x /c:"[0-9][0-9]*" >nul || goto :eof
+rem  cmd runs call:_mchk, with no blank after call, as the same call: the
+rem  guard holds and the probe after it stays clean.
+call:_mchk GUARDED2 || goto :eof
+echo(!GUARDED2!| findstr /r /x /c:"[0-9][0-9]*" >nul || goto :eof
 exit /b 0
 
 :_mchk

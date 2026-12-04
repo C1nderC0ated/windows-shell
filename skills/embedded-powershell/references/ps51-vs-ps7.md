@@ -176,7 +176,8 @@ branch. Check: review.
 one `Select-Object` result - has none of them: `('{"a":1}' | ConvertFrom-Json).Count` is `$null`,
 `if ($r.Count -gt 0)` over a one-row `ConvertFrom-Csv` took the nothing-found branch, `.ForEach()`
 failed, and under `Set-StrictMode -Version Latest` reading `.Count` threw. Count with `@($r).Count`,
-which gave 1. Check: review.
+which gave 1. Not around a `List[object]` made by `New-Object`, though: 5.1 throws *Argument types
+do not match* there (pitfall 115), and a list has its own `.Count`. Check: review.
 
 **`$?` after `( )`, `$( )` and `@( )` is always true.** PowerShell 7 keeps `$?` through those three
 forms (differences page), so `$x = (Get-Item $p); if (-not $?) { exit 1 }` works there. 5.1 resets
@@ -364,7 +365,11 @@ that uses `$"...{x}"`, expression-bodied members (`=>`), `?.` or `?[]`, `nameof`
 pattern matching or `using static` compiles under 7 and not in the batch's PowerShell. No compile
 was run, so the error text is not shown; the compiler's limit is what was measured. Write C# 5:
 `string.Format`, full method bodies, explicit null checks, an `out` variable declared before the
-call. Pitfall 88, a temp path outside the ANSI code page, is a failure of the same 5.1 compile.
+call. A compile that was run showed one more limit: 5.1's `Add-Type` stops on a warning.
+`if (true) return 1; return 2;`, `if (false) { ... }` and a `const bool` condition each failed with
+CS0162 (*Warning as Error: Unreachable code detected*), while the same code with a plain
+`bool classic = false;` condition, or with `-IgnoreWarnings`, built (measured on 5.1.26100).
+Pitfall 88, a temp path outside the ANSI code page, is a failure of the same 5.1 compile.
 Check: review.
 
 **Assemblies 5.1 does not load on request.** In a fresh `powershell -NoProfile`,

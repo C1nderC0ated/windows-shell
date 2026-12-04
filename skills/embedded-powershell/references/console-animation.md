@@ -24,6 +24,8 @@ Everything below is about keeping that process out of the menu's way.
   stops without writing.
 - **Put it back exactly.** Keep the band's original cells and write them back when told to stop:
   afterwards the screen is identical, cell for cell and colour for colour, to one never animated.
+  Under ConPTY that holds for the console's cells, not for what the terminal is sent: text printed
+  bold (`ESC[1m`) went out again as a bright colour ([Cells across hosts](#cells-across-hosts)).
 - **Enter on the bottom row scrolls.** When the prompt sits on the window's last row, the Enter
   that answers it moves everything up a row before the stop arrives; the anchors no longer match
   and the last frame stays behind, one row up. Check the anchors one row higher and put the logo
@@ -146,6 +148,43 @@ slot for this window. Measured in conhost and Windows Terminal on 2026-10-12:
 - Build the restore with a hex lookup and test its shape by running it: one letter slip in a
   `for /f` (pitfall 79) produced `rgb:6_anhx:~%l,1/...`, which the console ignored.
 
+## Cells across hosts
+
+For a helper that draws in or reads back cells beyond the animator's band, such as a menu that
+lights the item under the pointer or a test that reads the screen; the animator itself stays with
+cells only. Measured on build 26100 in a windowless classic console and in Windows' own pseudo
+console, and, where marked, in real windows of classic conhost and Windows Terminal 1.24:
+
+- **The last cell keeps the cursor.** With VT processing on, a character written into a row's last
+  cell leaves the cursor on that cell, and an `ESC[K` or `ESC[0J` sent there erases it. Take the
+  next position from what was written, not from the cursor. cmd turns VT on for its own output: in
+  a 120-column classic console its `echo` of 119 or 120 characters took one row, and of 121 or 240
+  two. Moving the cursor up a fixed count to rewrite lines breaks once they wrap: count the rows
+  with the width at that moment, or clear and reprint.
+- **A widened window joins lines** (in a real window). A write into a line's last cell can mark
+  the line wrapped, and a later widening joins the next line onto it. In classic conhost VT text
+  there did it and an attribute-only write (`WriteConsoleOutputAttribute`) did not; Windows
+  Terminal 1.24 showed the reverse. A classic menu lit at 80 or 95 columns and widened to 100 had 2
+  of its 13 rows still starting a line (13 of 13 unlit). Recolour with attribute writes in classic
+  conhost and with VT text in Windows Terminal, and keep the last cell free unless the row's own
+  text reaches it.
+- **A wide glyph is one character in a string read** (in a real window).
+  `ReadConsoleOutputCharacterW` returns a double-width glyph once for its two cells, so every later
+  index on that row is one less than its column. Read with `ReadConsoleOutputW`, put a placeholder
+  at each cell flagged `COMMON_LVB_TRAILING_BYTE` (0x0200), and find typed text by walking cells
+  from a known position. Put such a glyph on screen through a UTF-16 path: Windows PowerShell
+  5.1's `[Console]::Out` wrote `?` for U+4E2D at code page 437 (both windowless hosts), and a
+  fixture built that way tests nothing.
+- **Bold does not survive a round trip under ConPTY.** In the pseudo console, text printed with
+  `ESC[1m` on the default colour reads back as attribute 0x0F; written back unchanged with
+  `WriteConsoleOutputAttribute`, it went out as `ESC[38;5;15m`, explicit bright white (Windows
+  Terminal's OpenConsole 1.24: `ESC[0;97m`), and `ESC[1;31m` text as `ESC[38;5;9m`, while the
+  attributes read the same before and after. Restore such cells with VT SGR, and check them on the
+  VT stream, not in an attribute dump.
+- **One resize, two records** (in a real window). One API resize gave two
+  `WINDOW_BUFFER_SIZE_EVENT` records in classic conhost and one in Windows Terminal: re-read the
+  geometry on every record.
+
 ## Testing it
 
 - **It needs a real console.** A small C# helper built with the Framework's `csc.exe` does the
@@ -157,9 +196,29 @@ slot for this window. Measured in conhost and Windows Terminal on 2026-10-12:
   the user was typing elsewhere land in its prompt: two runs on 2026-10-22 read such stray keys
   instead of the test's keys, and their screens differed for that reason alone. Record each
   prompt's answer and refuse a run whose answers are not the ones the test typed: that is the
-  guard. `STARTF_USESHOWWINDOW` with `SW_SHOWNOACTIVATE` (4) makes it rarer but did not stop the
-  second run. Not minimized (`SW_SHOWMINNOACTIVE`): one minimized window kept a 120-column buffer
-  after `mode con: cols=100`.
+  guard. Host the test windows on a desktop of their own (`CreateDesktop`, `lpDesktop` set to
+  `WinSta0\<name>`), not on the user's. `STARTF_USESHOWWINDOW` with `SW_SHOWNOACTIVATE` (4) made it
+  rarer but did not stop the second run, and on Windows 11 it can hand the console to Windows
+  Terminal (next bullet). Not minimized (`SW_SHOWMINNOACTIVE`): one minimized window kept a
+  120-column buffer after `mode con: cols=100`.
+- **Check which host a test console got.** Measured on Windows 11 24H2 (build 26100) with the
+  default terminal at *Let Windows decide*: a console started with `CREATE_NEW_CONSOLE` and
+  `SW_SHOWNOACTIVATE`, and a console program started by a process with no console (a windowless
+  runner's `cmd /c taskkill`), opened in Windows Terminal on the user's desktop, whatever desktop
+  `STARTUPINFO.lpDesktop` named; one started with `SW_HIDE` or through an explicit `conhost.exe`
+  did not. Results meant for the classic console had come from Terminal. Start classic test
+  consoles hidden or through `conhost.exe`, and helper tools with `UseShellExecute = false` and
+  `CreateNoWindow = true`. Log the class of `GetConsoleWindow()` in every case, `ConsoleWindowClass`
+  in classic conhost and `PseudoConsoleWindow` under ConPTY, and fail a case on the wrong one; a
+  `CreateNoWindow` console has no window, and `GetConsoleWindow()` returns 0 there.
+- **A desktop of its own still shares the clipboard.** A clipboard write from a hidden desktop in
+  `WinSta0` replaced the user's clipboard, and one from a window station of its own did not (one
+  classic run each): give a test that writes the clipboard a window station of its own.
+- **End every Windows Terminal the test started**, on every path, and before each run end the
+  strays an earlier run left (mark the ones the test starts, so it can tell them apart), while
+  holding the lock that keeps two runs from overlapping. With a portable Terminal left alive by an
+  earlier failed run, a full suite passed 0 of 70, its hosted cmd never appearing, and 70 of 70
+  once that Terminal was ended.
 - **Run every case twice**, with the feature on and with its off switch, and compare the
   after-stop snapshots cell for cell, colours included. Mid-run snapshots may differ only inside
   the band, and only by the animation's own characters.
@@ -179,8 +238,10 @@ slot for this window. Measured in conhost and Windows Terminal on 2026-10-12:
   through a small terminal model with scrollback. ConPTY sends a `cls` as an erase and a CRLF per
   row, so take each screen where such a run starts, and compare every one with the off control.
   ConPTY writes cells set through the console API with a 256-colour index (`38;5;13`), not `95`:
-  map indexes 0-15 to the same colours, or every restored cell reads as changed. Add rows to a
-  screen to stand in for a long list (many phones, many backups).
+  map indexes 0-15 to the same colours, or every restored cell reads as changed. Text printed bold
+  comes back as a bright index (`ESC[1m` on the default colour as 15), which such a map leaves
+  different, and rightly ([Cells across hosts](#cells-across-hosts)). Add rows to a screen to
+  stand in for a long list (many phones, many backups).
 - **A harness in a hidden console** (`CreateNoWindow`) still exercises the protocol: there is no
   logo to draw on, so only the files move - start once, hand over, stop, quit, folder gone. Give
   such a driver files, not pipes, for its output (pitfall 78), and post `quit` in a `finally`.

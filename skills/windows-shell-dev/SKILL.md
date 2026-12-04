@@ -40,7 +40,7 @@ missing only when all three fail.
 **The plugin's other skills.** `embedded-powershell` (PowerShell inside a .bat: the 5.1 rules,
 quoting and JSON traps, what `Add-Type` costs at startup, a logo or spinner animated while a
 prompt waits, and validating one-liners), `batch-testing` (harnesses, drivers, mutation testing,
-several agents on one script) and `batch-pitfalls` (the catalog of 114 pitfalls; load it for a
+several agents on one script) and `batch-pitfalls` (the catalog of 123 pitfalls; load it for a
 review or an audit, and before a feature that deletes files, downloads, writes backups or undo
 files, or touches the registry, services, scheduled tasks, PATH, boot entries or adb, since most
 of its rows are review rules the analyzer cannot flag). Load the one the task reaches; this skill
@@ -162,11 +162,13 @@ what a model already believes. When instinct disagrees with a line here, the lin
   (pitfall 32). Carets are for operators cmd can see. The delayed pass is the exception: on a
   command that holds a `!` with delayed expansion on, a quoted `^` is consumed as well -
   `findstr /n "^" "!f!"` searches for nothing, exit 2 (pitfall 1, `delayed-caret`).
-- **Nothing ends a `rem` but the end of the line.** Not `&`, not `|`, not `)`:
-  `echo a & rem note & echo b` never prints `b`, an inline `rem` in a block eats the
-  block's `)`, and a `rem` anywhere in a piped block leaves the whole block unrun
-  (pitfall 54). It is `echo` whose text stops at a separator; pitfall 27 had the two swapped
-  until it was measured.
+- **Nothing but the end of the line ends a plain `rem`, and a `rem` that is not plain is code.**
+  Not `&`, not `|`, not `)`: `echo a & rem note & echo b` never prints `b`, an inline `rem` in
+  a block eats the block's `)`, and a `rem` anywhere in a piped block leaves the whole block
+  unrun (pitfall 54). It is `echo` whose text stops at a separator; pitfall 27 had the two
+  swapped until it was measured. The exceptions sit in rem's first word: a `/?` there
+  (`rem x/? & echo b`) prints REM's help and runs what follows the `&`, and a caret that ends
+  the line there (`rem x^`) makes the next line part of the comment.
 
 ---
 
@@ -252,6 +254,11 @@ an LF-written `old.txt` still matches a multi-line block of a CRLF file and `new
 puts bare LF into it. It exits 1 and leaves the file alone when nothing would change or the
 edit would add lone LF endings. If the anchor is not unique the tool says so; widen or narrow
 it rather than forcing the edit.
+
+**Never edit a script while it runs.** cmd keeps only a byte offset into a running batch file
+and reads each next line from disk, so a file rewritten while it waits on a child goes on at the
+old offset in the new text: pieces of lines ran as commands and the child started a second time
+(pitfall 118). Edit a copy, and leave the running file alone until it ends.
 
 **Edit scripts go in a file, never inline in a Bash command.** On Windows the Bash tool halves
 every doubled backslash before bash runs, so an inline script or patch changes silently; the
