@@ -9,9 +9,9 @@ a reader.
 
 Each 5.1 behaviour below was measured on 5.1.26100 (ru-RU culture, ANSI code page 1252), except
 where the text names a Microsoft Learn page for it or says documented; the PowerShell 7 side comes
-from the Microsoft Learn page named with it, and PowerShell 7 itself was not run. A version in
-parentheses is the release that added the PowerShell 6 or 7 form. Pitfalls cited by number are in
-the `batch-pitfalls` skill, most of them in its
+from the Microsoft Learn page named with it, and PowerShell 7 itself was run only for the module
+path in the last section. A version in parentheses is the release that added the PowerShell 6 or 7
+form. Pitfalls cited by number are in the `batch-pitfalls` skill, most of them in its
 [Embedded PowerShell topic file](../../batch-pitfalls/references/embedded-powershell.md); how to
 run both checks is on [the skill page](../SKILL.md).
 
@@ -477,21 +477,25 @@ before it goes into the batch. In a Linux sandbox there is only `pwsh`; there `p
 
 **A batch started from PowerShell 7 inherits 7's module path.** PowerShell 7 puts its own module
 folders first in `PSModulePath` and takes them out only for a `powershell.exe` it starts directly.
-A `cmd.exe` it starts hands them on, so the batch's `powershell` finds 7's
-Microsoft.PowerShell.Utility first and cannot load it; cmdlets then fail with
+A `cmd.exe` it starts hands them on, so the batch's `powershell` looks in 7's folders first and can
+resolve a module both versions ship to 7's version, which it cannot load; cmdlets then fail with
 `CommandNotFoundException` (about_PSModulePath, "Starting Windows PowerShell from PowerShell 7").
 That covers a batch run from a PowerShell 7 prompt, from a harness or driver running under `pwsh`,
-and from an agent shell that is `pwsh`. PowerShell 7 was not run here; a stand-in module built like
-7's (a manifest for PowerShell Core with a .NET Core DLL), placed first, gave the documented
-failure: *The 'Get-Date' command was found in the module 'Microsoft.PowerShell.Utility', but the
-module could not be loaded*. `Get-Date -Format yyyy` alone exited 1, but `Get-Date -Format yyyy;
-'done'` exited 0, since a one-liner's exit code follows its last statement (pitfall 110), so a batch
-that gates only on the exit code can read an empty answer. Clear the variable in the batch before
-it calls PowerShell, `set "PSModulePath="`: 5.1 rebuilt its own three folders and found its
-modules, and only folders that the inherited value alone named are lost (a user-level
-`PSModulePath` is kept). A runner clears it for its
-child with `$psi.EnvironmentVariables.Remove('PSModulePath')` next to its `PATH` line.
-Pitfall 114. Check: review.
+and from an agent shell that is `pwsh`. This one was measured with PowerShell 7 itself, 7.7.0
+starting a batch on 5.1.26100, and only part of 5.1's commands went. `Get-Date`, `Write-Host`,
+`Get-ChildItem`, `Get-CimInstance` and most others still ran, through 7's manifests and 5.1's own
+DLLs. The Security cmdlets failed with *The 'Get-ExecutionPolicy' command was found in the module
+'Microsoft.PowerShell.Security', but the module could not be loaded*; `Get-FileHash`, `New-Guid`,
+`Format-Hex`, `New-TemporaryFile`, `Import-PowerShellDataFile` and `ConvertFrom-SddlString` were
+*not recognized*; and `Expand-Archive` unpacked nothing, because 7's version ran and failed or,
+under the `Restricted` policy, could not be loaded. `Get-ExecutionPolicy` alone exited 1, but
+`Get-ExecutionPolicy; 'done'` exited 0, since a one-liner's exit code follows its last statement
+(pitfall 110), so a batch that gates only on the exit code can read an empty answer. Clear the
+variable in the batch before it calls PowerShell, `set "PSModulePath="`: 5.1 rebuilt its own three
+folders and every one-liner ran as it does from a cmd window, and only folders that the inherited
+value alone named are lost (a user-level `PSModulePath` is kept). A runner clears it for its child
+with `$psi.EnvironmentVariables.Remove('PSModulePath')` next to its `PATH` line. Pitfall 114.
+Check: review.
 
 **A dry driver must refuse `pwsh` too.** `Invoke-CmdDriver` in the `batch-testing` skill throws on
 any line that matches its `-Real` pattern. The shipped default names both binaries; a pattern of

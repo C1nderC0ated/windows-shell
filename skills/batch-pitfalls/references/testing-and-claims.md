@@ -30,8 +30,8 @@ folder, `%SystemRoot%\System32` and `%SystemRoot%\System32\WindowsPowerShell\v1.
 `powershell.exe` 5.1 lives; PowerShell 7's folder has no `powershell.exe`) only. Both also remove
 `PSModulePath` from the child's environment (`$psi.EnvironmentVariables.Remove('PSModulePath')`
 next to the PATH line): started from PowerShell 7, or run under `pwsh`, a runner hands 7's module
-folders on through `cmd`, and the batch's `powershell` 5.1 then cannot load its own cmdlets
-(Microsoft Learn, about_PSModulePath; pitfall 114).
+folders on through `cmd`, and the batch's `powershell` 5.1 then loses part of its commands, the
+Security cmdlets and `Get-FileHash` among them (Microsoft Learn, about_PSModulePath; pitfall 114).
 In a tool meant for other people's PCs, one line at startup settles the PATH for every
 command at once - `set "PATH=%SystemRoot%\System32;%PATH%"` while delayed expansion is off, or with
 late reads once it is on - for the tool's own process only, never `setx`; a harness test can pin the

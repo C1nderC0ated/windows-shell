@@ -41,7 +41,7 @@ function Invoke-CmdDriver {
     $psi.WorkingDirectory = $Dir
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     # System32 first, or from Git Bash the child gets GNU find (pitfall 73); no PSModulePath, or under
-    # pwsh 7 every powershell line in the driver gets 7's module folders and fails (pitfall 114).
+    # pwsh 7 every powershell line in the driver gets 7's module folders and loses commands (pitfall 114).
     $psi.EnvironmentVariables['Path'] = (Join-Path $env:SystemRoot 'System32') + ';' + $env:Path
     $psi.EnvironmentVariables.Remove('PSModulePath')
     $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
@@ -273,12 +273,14 @@ with `-File`. The worker line itself must also stay under cmd's own limit of 8,1
   fails as "not recognized" in the driver and nowhere else. Add that folder, and still
   refuse a `powershell` line that is not the routine's own.
 - **Take `PSModulePath` out of the child's environment.** PowerShell 7 puts its own module
-  folders first in `PSModulePath` and drops them only for a `powershell.exe` it starts itself;
-  a `cmd` it starts hands them on. A harness run under `pwsh` thus gives every `powershell` line
-  in the driver 7's copies of the built-in modules, which 5.1 cannot load, and cmdlets such as
-  `Get-Date` fail with *CommandNotFoundException* (Microsoft Learn, about_PSModulePath;
-  pitfall 114). `Invoke-CmdDriver` removes the variable, and the child's 5.1 builds its default
-  path at startup.
+  folders first in `PSModulePath` and drops them only for a `powershell.exe` it runs as a
+  command; a `cmd` it starts hands them on, and so did a `powershell.exe` started through
+  `Start-Process` or `[Diagnostics.Process]::Start` (measured on 7.7.0). A harness run under
+  `pwsh` thus gives every `powershell` line in the driver 7's module folders first: `Get-Date`
+  still runs, but the Security cmdlets cannot be loaded, `Get-FileHash` and five more are not
+  recognized and 7.7.0's `Expand-Archive` unpacks nothing (Microsoft Learn, about_PSModulePath;
+  pitfall 114), failures the routine under test does not have. `Invoke-CmdDriver` removes the
+  variable, and the child's 5.1 builds its default path at startup.
 
 ## Stubs with state, and lines that look like prompts
 

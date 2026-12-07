@@ -20,7 +20,7 @@ Traps in the PowerShell a batch tool runs: 5.1 syntax and behaviour, aliases, er
 111. [In Windows PowerShell 5.1 a native tool's redirected stderr is an error](#111-in-windows-powershell-51-a-native-tools-redirected-stderr-is-an-error)
 112. [In Windows PowerShell 5.1 `Invoke-WebRequest` asks a question unless `-UseBasicParsing` is given](#112-in-windows-powershell-51-invoke-webrequest-asks-a-question-unless--usebasicparsing-is-given)
 113. [In Windows PowerShell 5.1 a native tool's binary stdout is turned into text](#113-in-windows-powershell-51-a-native-tools-binary-stdout-is-turned-into-text)
-114. [A batch started from PowerShell 7 hands 7's module path to `powershell`, and 5.1's cmdlets fail to load](#114-a-batch-started-from-powershell-7-hands-7s-module-path-to-powershell-and-51s-cmdlets-fail-to-load)
+114. [A batch started from PowerShell 7 hands 7's module path to `powershell`, and some of 5.1's commands stop working](#114-a-batch-started-from-powershell-7-hands-7s-module-path-to-powershell-and-some-of-51s-commands-stop-working)
 115. [In Windows PowerShell 5.1 `@()` around a `List[object]` made by `New-Object` throws](#115-in-windows-powershell-51--around-a-listobject-made-by-new-object-throws)
 116. [An elevated Windows PowerShell 5.1 turns on SeDebugPrivilege, and the programs it starts have it on](#116-an-elevated-windows-powershell-51-turns-on-sedebugprivilege-and-the-programs-it-starts-have-it-on)
 117. [Windows PowerShell 5.1 compares strings linguistically, so `-eq` and hashtable keys take two names for one](#117-windows-powershell-51-compares-strings-linguistically-so--eq-and-hashtable-keys-take-two-names-for-one)
@@ -638,37 +638,102 @@ adb exec-out screencap -p > "%TOOL_SHOT%"
 
 ---
 
-## 114. A batch started from PowerShell 7 hands 7's module path to `powershell`, and 5.1's cmdlets fail to load
+## 114. A batch started from PowerShell 7 hands 7's module path to `powershell`, and some of 5.1's commands stop working
 
 **Symptom.** A batch tool works from Explorer and from a cmd window, but started from a PowerShell 7
-prompt, from a harness or driver running under `pwsh`, or from an agent's shell that is `pwsh`, its
-`powershell` one-liners fail on cmdlets as common as `Get-Date`: *The 'Get-Date' command was found
-in the module 'Microsoft.PowerShell.Utility', but the module could not be loaded.*
-(`CommandNotFoundException`). The batch need not notice: a one-liner's exit code follows its last
-statement (pitfall 110), so one whose last statement needs no such module still exits 0, and a
-batch that gates only on the exit code takes the missing answer for a result.
+prompt, from a harness or driver running under `pwsh`, or from an agent's shell that is `pwsh`, some
+of its `powershell` one-liners fail while the others run as before. With PowerShell 7.7.0:
+
+- `Get-ExecutionPolicy`, `Set-ExecutionPolicy`, `ConvertTo-SecureString`, `Get-Acl`,
+  `Get-AuthenticodeSignature` and `Get-Credential`: *The 'Get-ExecutionPolicy' command was found in
+  the module 'Microsoft.PowerShell.Security', but the module could not be loaded.*
+- `Get-FileHash`, `New-Guid`, `Format-Hex`, `New-TemporaryFile`, `Import-PowerShellDataFile` and
+  `ConvertFrom-SddlString`: *The term 'Get-FileHash' is not recognized as the name of a cmdlet,
+  function, script file, or operable program.*
+- `Expand-Archive` unpacks nothing. On a line with `-ExecutionPolicy Bypass` it stops at *Cannot
+  find an overload for "ExtractToDirectory" and the argument count: "3".*, and `$?` after it is
+  still True; `RemoteSigned` and `Unrestricted` give the same error. Under `Restricted`, the
+  policy of a Windows client where none is set, it *could not be loaded*, and neither could
+  `Compress-Archive`, `Get-WinEvent` or `Test-WSMan`.
+- `Install-Module`: *could not be loaded*, under every policy.
+
+`Get-Date`, `Write-Host`, `ConvertTo-Json`, `Get-ChildItem`, `Get-ItemProperty`, `Start-Process`,
+`Get-CimInstance` and `Get-WmiObject` work as before, so the line that fails looks like the faulty
+one. The batch need not notice: a one-liner's exit code follows its last statement (pitfall 110),
+so one whose last statement works still exits 0, and a batch that gates only on the exit code takes
+the missing answer for a result.
 
 **Cause.** PowerShell 7 puts its own module folders first in `PSModulePath` and takes them out
 again only for a `powershell.exe` it starts directly. A `cmd.exe` it starts, which is what runs a
-batch, inherits the unmodified value and hands it on, so Windows PowerShell 5.1 resolves module
-names that both versions ship, such as Microsoft.PowerShell.Utility, to 7's copies, which it cannot
-load: module autoloading breaks, and the cmdlets of those modules fail with
-`CommandNotFoundException` (Microsoft Learn, about_PSModulePath, "Starting Windows PowerShell from
-PowerShell 7").
+batch, inherits the unmodified value and hands it on. Windows PowerShell 5.1 then looks in 7's
+folders first and can resolve the name of a module both versions ship to 7's version, which it
+cannot load: module autoloading breaks, and cmdlets fail with `CommandNotFoundException`
+(Microsoft Learn, about_PSModulePath, "Starting Windows PowerShell from PowerShell 7").
 
-PowerShell 7 itself was not run here. The 5.1 side was reproduced on 5.1.26100 with a stand-in: a
-`Microsoft.PowerShell.Utility` folder whose manifest is built like 7's (the Core edition, a .NET
-Core DLL as its nested module), first in the `PSModulePath` that `cmd /d /s /c` handed to
-`powershell -NoProfile -NonInteractive -Command`. `Get-Date -Format yyyy` failed as above and
-exited 1, a `try{...}catch{exit 1}` worker under `Stop` exited 1, and
-`Get-Date -Format yyyy; 'done'` printed the error and `done` and exited 0.
+Measured with PowerShell 7.7.0, unpacked from its zip package, starting a batch whose lines are
+`powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "..."`, on 5.1.26100; the
+other four policies were then tried on a 5.1 started with the module path that batch got. The
+`cmd.exe` was handed `Documents\PowerShell\Modules`, `Program Files\PowerShell\Modules` and the
+`Modules` folder of 7's own program folder, ahead of the machine's two `WindowsPowerShell` folders,
+and 5.1 kept that list as it was. The page's example of a module 5.1 cannot load,
+Microsoft.PowerShell.Utility, did load here, under every policy; which commands go depends on what
+7's folder for a module holds:
+
+- **A manifest and nothing else: Microsoft.PowerShell.Utility, Management and Host, CimCmdlets.**
+  7's manifest asks for PowerShell 3.0 and names the module's DLL
+  (`NestedModules = @("Microsoft.PowerShell.Commands.Utility.dll")`), which 7 keeps in its program
+  folder, not in the module folder. 5.1 takes the manifest and loads its own DLL of that name: the
+  module is listed as version 7.0.0.0 from 7's folder, and `Get-Date` runs from 5.1's assembly in
+  the GAC. Every name on 7's list that 5.1's DLL has works this way (99 names in Utility, 65 in
+  Management, each resolved in a fresh 5.1), and a cmdlet 7 no longer lists, such as
+  `Get-WmiObject` or `Get-EventLog`, comes from 5.1's own module. The six commands of the second
+  bullet are cmdlets on 7's list but script functions in 5.1's own module: 7's manifest claims
+  them and 5.1's DLL does not hold them, so they are not recognized, called first or after
+  `Get-Date`, and the alias `fhx` goes with them.
+- **A manifest with `.ps1xml` files: Microsoft.PowerShell.Security, Diagnostics and
+  Microsoft.WSMan.Management.** Since PowerShell 7.3 the Security folder holds
+  `Security.types.ps1xml`, and 5.1 has those type members already: the import fails (*The member
+  AuditToString is already present*) and none of the module's 15 cmdlets loads, whatever the
+  policy. The other two load like the first group where the policy lets their files run, and
+  not at all under `Restricted`; `AllSigned` refused them too, on a machine that does not list
+  7's signer as a trusted publisher.
+- **Modules 7 bundles from the PowerShell Gallery.** These change from release to release. 7.7.0
+  and 7.6.10 bundle Microsoft.PowerShell.Archive 1.2.7, which 5.1 finds before its own 1.0.1.0.
+  Where the policy lets its `.psm1` run, `Compress-Archive` works, but this `Expand-Archive` calls
+  `ExtractToDirectory` with three arguments, an overload 5.1's .NET Framework does not have. The
+  releases before them bundle 1.2.5 or 1.2.6, which were not run here. 7.7.0's PackageManagement
+  1.4.8.1 comes without its DLLs for the .NET Framework, and its PowerShellGet 2.2.6 cannot load
+  without them.
+
+The first group is the same in each minor release from 7.0.0 to 7.7.0: the Utility manifest asks
+for PowerShell 3.0, names the same DLL and lists the same six names, and the folder holds nothing
+else (PowerShell's source at those eight tags; only 7.7.0 was run).
+
+`Restricted` prevents `.ps1xml` and `.psm1` files from running (Microsoft Learn,
+about_Execution_Policies), but 5.1's own modules loaded under every policy, so a run from a cmd
+window shows none of this.
+
+`Get-ExecutionPolicy` alone exited 1, a `try{...}catch{exit 1}` worker under `Stop` exited 1, and
+`Get-ExecutionPolicy; 'done'` printed the error and `done` and exited 0. PowerShell 7 took its
+folders out only where it ran `powershell.exe` as a command (`& powershell.exe ...` got the three
+Windows PowerShell folders); `Start-Process powershell.exe` and `[Diagnostics.Process]::Start`
+handed 7's value on, as cmd does.
 
 **Detection.** Review rule: a batch that calls `powershell` without clearing `PSModulePath` first,
-when it may be started from PowerShell 7; and a runner under `pwsh` that starts `cmd` with its own
-environment. No static check sees it: the batch is the same either way, and the shell it is started
-from decides. When one-liners fail with `CommandNotFoundException` on a built-in cmdlet, print the
-variable in the batch with `set PSModulePath`: 7's folders, such as `Documents\PowerShell\Modules`,
-stand before the `WindowsPowerShell` ones.
+when it may be started from PowerShell 7; and a runner under `pwsh` that starts `cmd`, or
+`powershell` through `Start-Process` or a `ProcessStartInfo`, with its own environment. No static
+check sees it: the batch is the same either way, and the shell it is started from decides. When a
+one-liner says that a built-in command *could not be loaded* or *is not recognized* (each is a
+`CommandNotFoundException`), print the variable in the batch with `set PSModulePath`: 7's folders,
+such as `Documents\PowerShell\Modules`, stand before the `WindowsPowerShell` ones.
+
+A test can stage both failures without PowerShell 7, with a folder put first in `PSModulePath`
+(measured on 5.1.26100). A `Microsoft.PowerShell.Utility` folder whose manifest follows 7's
+(`PowerShellVersion = "3.0"`, `NestedModules = @("Microsoft.PowerShell.Commands.Utility.dll")`,
+`Get-Date` and `Get-FileHash` in `CmdletsToExport`) loads, runs `Get-Date` and leaves `Get-FileHash`
+not recognized. The same folder with a manifest that asks for `PowerShellVersion = "7.4"` gives
+*could not be loaded* for both. A stand-in that points `NestedModules` at another DLL also fails on
+`Get-Date`, which the real 7 does not.
 
 **Fix.** Clear the variable in the batch before its first `powershell` call, after `setlocal` so the
 change stays in the batch's own environment:
@@ -680,15 +745,15 @@ set "PSModulePath="
 ```
 
 Windows PowerShell then builds its default value at startup from the CurrentUser, AllUsers and
-`$PSHOME` module paths (Microsoft Learn, about_PSModulePath). Measured with the stand-in first:
-after `set "PSModulePath="`, `Get-Date -Format yyyy` printed the year, and the rebuilt value held
-`Documents\WindowsPowerShell\Modules`, `Program Files\WindowsPowerShell\Modules` and
-`System32\WindowsPowerShell\v1.0\Modules`. A folder that only the inherited value named is no
-longer searched (a user-level `PSModulePath` is still used as defined, the same page), so a worker
-that needs a module from one imports it by its full path. A runner removes the
-variable from the child's environment instead: `$psi.EnvironmentVariables.Remove('PSModulePath')`
-next to its PATH line (pitfall 73), or in PowerShell 7.4 and later
-`Start-Process -Environment @{ PSModulePath = $null }` (the same page).
+`$PSHOME` module paths (Microsoft Learn, about_PSModulePath). Measured through the same chain: with
+that line in the batch, every one-liner gave the output and the exit code it gives from a cmd
+window, and the rebuilt value held `Documents\WindowsPowerShell\Modules`,
+`Program Files\WindowsPowerShell\Modules` and `System32\WindowsPowerShell\v1.0\Modules`. A folder
+that only the inherited value named is no longer searched (a user-level `PSModulePath` is still
+used as defined, the same page), so a worker that needs a module from one imports it by its full
+path. A runner removes the variable from the child's environment instead:
+`$psi.EnvironmentVariables.Remove('PSModulePath')` next to its PATH line (pitfall 73), or in
+PowerShell 7.4 and later `Start-Process -Environment @{ PSModulePath = $null }` (the same page).
 
 ---
 
