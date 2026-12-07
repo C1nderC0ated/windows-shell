@@ -40,7 +40,7 @@ missing only when all three fail.
 **The plugin's other skills.** `embedded-powershell` (PowerShell inside a .bat: the 5.1 rules,
 quoting and JSON traps, what `Add-Type` costs at startup, a logo or spinner animated while a
 prompt waits, and validating one-liners), `batch-testing` (harnesses, drivers, mutation testing,
-several agents on one script) and `batch-pitfalls` (the catalog of 123 pitfalls; load it for a
+several agents on one script) and `batch-pitfalls` (the catalog of 124 pitfalls; load it for a
 review or an audit, and before a feature that deletes files, downloads, writes backups or undo
 files, or touches the registry, services, scheduled tasks, PATH, boot entries or adb, since most
 of its rows are review rules the analyzer cannot flag). Load the one the task reaches; this skill

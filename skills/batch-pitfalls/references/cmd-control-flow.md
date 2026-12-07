@@ -30,6 +30,7 @@ Labels, goto and call, `shift` and `%0`, errorlevel and exit codes, set /p and c
 119. [Keys typed ahead stay queued for `set /p`, while `choice`, `pause` and `timeout /t 0 /nobreak` drop them](#119-keys-typed-ahead-stay-queued-for-set-p-while-choice-pause-and-timeout-t-0-nobreak-drop-them)
 120. [A batch that relaunches itself runs the lines above its relaunch gate twice](#120-a-batch-that-relaunches-itself-runs-the-lines-above-its-relaunch-gate-twice)
 121. [`start` with a program that cannot be found waits on a message box](#121-start-with-a-program-that-cannot-be-found-waits-on-a-message-box)
+124. [`exit /b N` with a command after it in the same block or line makes `cmd /c` exit 0, while a `call`er still reads N](#124-exit-b-n-with-a-command-after-it-in-the-same-block-or-line-makes-cmd-c-exit-0-while-a-caller-still-reads-n)
 
 ---
 
@@ -1030,7 +1031,8 @@ or `exit /b` printed `The batch file cannot be found.`, and a block ending in `e
 
 **Fix.** Never rewrite, patch or merge into a batch file that is running; work on a copy. Put the
 launch of a child the script waits on and everything after it, `exit /b` included, in one block, or
-on the launching line. A routine that launches the child needs its own lines after the child in a
+on the launching line, and keep that `exit /b` the last command there (pitfall 124). A routine that
+launches the child needs its own lines after the child in a
 block as well, and the caller's exit on the `call` line: `call :run & if defined RC exit /b !RC!`.
 With a plain `:run`, that line read stale lines and exited with the new file's value.
 
@@ -1175,5 +1177,82 @@ empty for a program in a quoted PATH entry that cmd still ran, and it does not r
 it can turn a feature off on a PC where the tool would have run, but it never starts a missing one.
 Never let a test start a program that does not exist: on a test desktop nobody closes the box. A
 hidden child that asks a question is pitfall 45.
+
+---
+
+## 124. `exit /b N` with a command after it in the same block or line makes `cmd /c` exit 0, while a `call`er still reads N
+
+**Symptom.** A tool reports a failure with `exit /b 3`, and a batch that `call`s it reads 3, but a
+program that starts it and reads its exit code gets 0: a test runner using `cmd /c`, anything that
+starts the `.cmd` itself, PowerShell's `$LASTEXITCODE` after `& .\tool.cmd`. Tried by hand with
+`call tool.cmd` and `echo %errorlevel%` the script is right, so the 0 shows only where the code is
+acted on.
+
+**Cause.** `exit /b N` sets `errorlevel` to N, and `errorlevel` is what a `call`ing batch reads. A
+cmd started for the file hands back something else: what the last statement it ran returned, a
+statement being one line with its whole `&` chain, or one whole `( )` block. `exit /b N` returns N
+when it is the last command of its statement. When more commands follow it in that statement, cmd
+drops them and the statement returns 0. The same holds without `exit /b N`: `echo`, `pause`,
+`goto :eof` and a bare `exit /b` return 0 and leave `errorlevel` alone, so a script that ends on
+one of them after a failure exits 0 with `errorlevel` still set. Only the statement that ends the
+file's run counts. Inside a routine reached with `call :label` the same lines do no harm:
+`exit /b N` there returns to the `call`, and the `call` returns `errorlevel`.
+
+Measured on cmd 10.0.26100, `.cmd` and `.bat` alike. The process column is `cmd /d /c "file"`,
+`cmd /d /s /c ""file""`, the file started directly and Windows PowerShell 5.1's `& file`, which
+all agreed; the caller column is a batch's `call "file"` and `cmd /d /c call "file"`:
+
+| The file ends its run with | process | caller |
+|---|---|---|
+| `exit /b 7` on a line of its own | 7 | 7 |
+| `exit /b 7` as the last command of a block, of `echo a & exit /b 7`, of `if x exit /b 7` | 7 | 7 |
+| a block with `echo`, `rem` or a second `exit /b 7` on a line after `exit /b 7` | 0 | 7 |
+| `exit /b 7 & echo x`, `( exit /b 7 ) & echo x`, `( exit /b 7 ) \|\| echo x` | 0 | 7 |
+| an `if` block ending in `exit /b 7`, inside a `for` body or a block that goes on | 0 | 7 |
+| a program that exits 7, then `echo Done`, `pause` or `goto :eof` | 0 | 7 |
+| `call :sub` returning 7, then a bare `exit /b` or `goto :eof` | 0 | 7 |
+| `call :sub` returning 7 as the last line, or followed by `exit /b %errorlevel%` | 7 | 7 |
+
+A blank line after `exit /b` in a block does not count, nor do lines after the block's `)`, and
+`exit /b 7 && echo x` gave 7.
+
+**Detection.** Review rule: an `exit /b` with a code that ends the script, not one that returns
+from a `call :label`, and is not the last command of its statement (a command on a later line of
+the same block or of a block around it, after `&` or `||` on its line, or after the `)` on the
+block's last line); and a script whose last statement after a failure is `echo`, `pause`,
+`goto :eof` or a bare `exit /b`. The analyzer does not flag it. A run shows it: start a failing
+path both ways, `cmd /d /c "tool.cmd bad"` and `call tool.cmd bad`, and compare `%errorlevel%`
+after each.
+
+**Fix.** Let `exit /b N` be the last command cmd runs in its statement, or leave the block first:
+
+```bat
+:: before - cmd /c exits 0: the for body goes on after the inner block
+for %%f in (*.cfg) do (
+    if not exist "%%f.bak" (
+        echo [FAIL] no backup for %%f
+        exit /b 2
+    )
+    copy "%%f" "%%f.new" >nul
+)
+
+:: after - leave the block, and exit on a line of its own
+for %%f in (*.cfg) do (
+    if not exist "%%f.bak" (
+        echo [FAIL] no backup for %%f
+        goto :fail
+    )
+    copy "%%f" "%%f.new" >nul
+)
+exit /b 0
+
+:fail
+exit /b 2
+```
+
+End every path of the script itself the same way, with `exit /b %errorlevel%` or a code kept in a
+variable on a line of its own, not with `goto :eof`, a bare `exit /b` or a closing `echo`. A starter
+that cannot change the script reads the caller's value with `cmd /d /c call "file"`, or through a
+two-line batch: `call "file"`, then `exit /b %errorlevel%` (both gave 7 in every row above).
 
 ---

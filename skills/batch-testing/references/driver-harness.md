@@ -281,6 +281,10 @@ with `-File`. The worker line itself must also stay under cmd's own limit of 8,1
   recognized and 7.7.0's `Expand-Archive` unpacks nothing (Microsoft Learn, about_PSModulePath;
   pitfall 114), failures the routine under test does not have. `Invoke-CmdDriver` removes the
   variable, and the child's 5.1 builds its default path at startup.
+- **`Exit` is cmd's exit code, not the routine's `errorlevel`.** cmd hands back what the driver's
+  last statement returned: a driver that ends in `echo [END]` or `goto :eof` after its `call`
+  reports 0 whatever the routine did (pitfall 124). End the driver with `exit /b %errorlevel%` on
+  a line of its own, or print the code (`echo [RC=!errorlevel!]`) and assert on the text.
 
 ## Stubs with state, and lines that look like prompts
 
