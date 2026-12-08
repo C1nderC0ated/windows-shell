@@ -403,7 +403,8 @@ passed none.
 `SetConsoleCtrlHandler(NULL, TRUE)` passes to the children started after it: a batch that a wrapper
 started after that call never asked *Terminate batch job (Y/N)?* and ran to its end, and
 `[Console]::TreatControlCAsInput = $true` clears processed input on the shared console, so start the
-child first and change Ctrl+C handling after. A cmd that waits for a child batch asks its own
+child first and change Ctrl+C handling after (a test runner that hands the same down is pitfall 126).
+A cmd that waits for a child batch asks its own
 question once the child ends, so the user answers twice; `call :run 3<&0 4>&1 <nul >nul`, with the
 child's line in `:run` ending in `0<&3 1>&4`, gave one question, since the waiting cmd's question
 read N from nul and printed nowhere (with `<CON` instead, a PowerShell child could not set the

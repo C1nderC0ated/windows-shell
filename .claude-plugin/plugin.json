@@ -1,8 +1,8 @@
 {
   "name": "windows-shell",
   "displayName": "Windows shell",
-  "version": "1.2.2",
-  "description": "Large Windows batch/cmd scripts and the PowerShell inside them: four skills (the core workflow with its analyzer and byte-safe editing tools, embedded PowerShell for 5.1 and what differs from 7, testing, and a catalog of 124 pitfalls, most of them measured) plus two always-on guards: one refuses Bash commands holding a doubled backslash, the other a PowerShell function named like an alias, which would run the alias instead (rd is Remove-Item).",
+  "version": "1.2.3",
+  "description": "Large Windows batch/cmd scripts and the PowerShell inside them: four skills (the core workflow with its analyzer and byte-safe editing tools, embedded PowerShell for 5.1 and what differs from 7, testing, and a catalog of 126 pitfalls, most of them measured) plus two always-on guards: one refuses Bash commands holding a doubled backslash, the other a PowerShell function named like an alias, which would run the alias instead (rd is Remove-Item).",
   "author": {
     "name": "C1nderC0ated",
     "url": "https://github.com/C1nderC0ated"

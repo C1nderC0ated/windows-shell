@@ -7,6 +7,7 @@ Tools a test shell puts first on PATH, drivers built from fixed lists, and what 
 73. [A GNU namesake ahead of System32 turns `find /c /v ""` into a walk of the drive](#73-a-gnu-namesake-ahead-of-system32-turns-find-c-v--into-a-walk-of-the-drive)
 102. [A driver built from a fixed list of routine bodies breaks when the routine gains a helper](#102-a-driver-built-from-a-fixed-list-of-routine-bodies-breaks-when-the-routine-gains-a-helper)
 107. [A "documented" claim must point at the sentence](#107-a-documented-claim-must-point-at-the-sentence)
+126. [A runner that ignores Ctrl+C hands that to the batch and everything it starts](#126-a-runner-that-ignores-ctrlc-hands-that-to-the-batch-and-everything-it-starts)
 
 ---
 
@@ -72,5 +73,39 @@ The page says nothing of the kind, and the verdict had to be withdrawn in review
 **Fix.** When a documentation claim decides an edge case, fetch the page and quote the line in the note.
 Otherwise write "not documented; measured by <tool> only" and treat it as a measurement, with the
 measurement's limits.
+
+---
+
+## 126. A runner that ignores Ctrl+C hands that to the batch and everything it starts
+
+**Symptom.** Under a test harness, an agent's shell or a CI job, Ctrl+C does nothing to the script
+under test: the program it started runs to its end, no `^C` shows, and cmd never asks *Terminate
+batch job (Y/N)?*. A test of the script's Ctrl+C path then passes or fails for a reason that is
+not in the script, and the same script stops at once in a console the user opened.
+
+**Cause.** Ignoring Ctrl+C is an attribute that a process hands to its children.
+`SetConsoleCtrlHandler(NULL, TRUE)` sets it, and a process created with
+`CREATE_NEW_PROCESS_GROUP` starts with it set; Ctrl+Break is not covered (Microsoft Learn,
+SetConsoleCtrlHandler, "Parameters", and CreateProcess, "Remarks"). cmd keeps what it was handed
+and passes it on. Measured on cmd 10.0.26100 in a pseudoconsole, with a launcher that started
+`cmd /d /c` on a batch running `ping -n 6`:
+
+| The launcher | Ctrl+C key | generated Ctrl+C | generated Ctrl+Break |
+|---|---|---|---|
+| called `SetConsoleCtrlHandler(NULL, FALSE)` first | `ping` ended and the question came | the same | not run |
+| called `SetConsoleCtrlHandler(NULL, TRUE)` first | nothing: `ping` ran its five seconds, no question | nothing | the question came, once `ping` had ended by itself |
+| used `CREATE_NEW_PROCESS_GROUP` | nothing | nothing | not run |
+
+**Detection.** Review rule: a Ctrl+C test with no control case in the same setup, and a host that
+starts the script under test from a process that ignores Ctrl+C or with a new process group. No
+static check sees it: the batch is the same either way, and what started it decides.
+
+**Fix.** Prove the delivery first: in the same setup, a batch with a long `ping` and nothing else
+must show `^C` and the question before any other Ctrl+C result counts. A host of your own calls
+`SetConsoleCtrlHandler(NULL, FALSE)` before it starts the child, which restores normal handling
+(the same page), and starts it without `CREATE_NEW_PROCESS_GROUP`. Send the key the way a terminal
+does, as byte 3 into a pseudoconsole: a generated Ctrl+C leaves a waiting `set /p` reading
+([console-animation.md](../../embedded-powershell/references/console-animation.md#testing-it)).
+Where the question comes once the key arrives is pitfall 125.
 
 ---

@@ -31,6 +31,7 @@ Labels, goto and call, `shift` and `%0`, errorlevel and exit codes, set /p and c
 120. [A batch that relaunches itself runs the lines above its relaunch gate twice](#120-a-batch-that-relaunches-itself-runs-the-lines-above-its-relaunch-gate-twice)
 121. [`start` with a program that cannot be found waits on a message box](#121-start-with-a-program-that-cannot-be-found-waits-on-a-message-box)
 124. [`exit /b N` with a command after it in the same block or line makes `cmd /c` exit 0, while a `call`er still reads N](#124-exit-b-n-with-a-command-after-it-in-the-same-block-or-line-makes-cmd-c-exit-0-while-a-caller-still-reads-n)
+125. [After Ctrl+C, cmd finishes the block or line it is in before it asks to terminate the batch job](#125-after-ctrlc-cmd-finishes-the-block-or-line-it-is-in-before-it-asks-to-terminate-the-batch-job)
 
 ---
 
@@ -1031,7 +1032,8 @@ or `exit /b` printed `The batch file cannot be found.`, and a block ending in `e
 
 **Fix.** Never rewrite, patch or merge into a batch file that is running; work on a copy. Put the
 launch of a child the script waits on and everything after it, `exit /b` included, in one block, or
-on the launching line, and keep that `exit /b` the last command there (pitfall 124). A routine that
+on the launching line, and keep that `exit /b` the last command there (pitfall 124); a Ctrl+C then
+gets its question only after the block (pitfall 125). A routine that
 launches the child needs its own lines after the child in a
 block as well, and the caller's exit on the `call` line: `call :run & if defined RC exit /b !RC!`.
 With a plain `:run`, that line read stale lines and exited with the new file's value.
@@ -1254,5 +1256,70 @@ End every path of the script itself the same way, with `exit /b %errorlevel%` or
 variable on a line of its own, not with `goto :eof`, a bare `exit /b` or a closing `echo`. A starter
 that cannot change the script reads the caller's value with `cmd /d /c call "file"`, or through a
 two-line batch: `call "file"`, then `exit /b %errorlevel%` (both gave 7 in every row above).
+
+---
+
+## 125. After Ctrl+C, cmd finishes the block or line it is in before it asks to terminate the batch job
+
+**Symptom.** The user presses Ctrl+C to stop a long copy, download or `adb` call. The program
+ends, and the script carries on: the commands after it in the same `( )` block or `&` chain run, a
+second program among them, and only then does *Terminate batch job (Y/N)?* appear. A cleanup or a
+delete placed after the copy has happened before the user can answer.
+
+**Cause.** Ctrl+C ends the running program and leaves cmd a note. cmd acts on the note only when
+it goes to read its next statement from the file, or to start the next turn of a `for` loop. A
+block, or a line with its `&` chain, is one statement that cmd reads whole before it runs it
+(pitfall 118), so the rest of it runs first. Measured on cmd 10.0.26100 in a pseudoconsole, with
+the key sent as byte 3 while `ping -n 6 127.0.0.1 >nul` ran:
+
+| After the stopped program comes | What ran before the question |
+|---|---|
+| a new line of the file, at top level or inside a `call :sub` | nothing: the question came at once |
+| nothing, it was the file's last line | nothing: the question still came |
+| two `echo` lines in the same block | both |
+| `& echo x` on the same line | the `echo` |
+| a second program and an `echo` in the same block | both: the second program ran its full two seconds |
+| the rest of a `for` body, with two more turns to go | the rest of that turn: the question came before the next turn |
+| `echo` and `exit /b 5` in the same block | both: the question came after them, and after N the exit code was 5 |
+
+Answering N went on with the next statement, and Y ended cmd with exit code 255. A `for /l` loop
+behaved like the list form, and a Ctrl+C raised with `GenerateConsoleCtrlEvent` gave the same for a
+running program. The stopped `ping` left
+`errorlevel` -1073741510, which `if errorlevel 1` does not see (pitfall 50).
+
+A prompt behaves differently. The key at a `set /p` ended the read and left the variable as it
+was (pitfall 4), and the question came at the prompt in 17 of 19 runs. In the other two, with one
+or two lines left in the file, those lines ran and the script ended without a question.
+
+**Detection.** Review rule: a destructive or irreversible command after a program the user may
+stop, in the same block or `&` chain or later in the same `for` turn, with no test of that
+program's exit code between the two; and a `set /p` whose next lines act on its variable with no
+default set right before the prompt. The analyzer does not flag either.
+
+**Fix.** Test the program's exit code before the next step and leave the block when it is not 0,
+with delayed expansion on (pitfall 7). The question then comes at the first line cmd reads after
+the `goto`, and the step is not run:
+
+```bat
+:: before - Ctrl+C during the download ends curl, and the old copy is deleted anyway
+(
+    curl.exe -sSL -o "%NEW%" "%URL%"
+    del "%OLD%"
+)
+
+:: after - a stopped or failed download leaves the block before the delete
+(
+    curl.exe -sSL -o "%NEW%" "%URL%"
+    if not !errorlevel!==0 goto :stopped
+    del "%OLD%"
+)
+```
+
+Measured with `ping` and with `curl.exe` as the program: each left -1073741510 when stopped, the
+guarded line did not run, the question came, and N went on at `:stopped`. Unguarded, the line
+after curl ran before the question, and with nothing pressed the block ran to its end. A program that handles Ctrl+C
+itself picks its own exit code, so check what the one in use returns. Pitfall 118's block, the
+child and everything after it, holds the question back in the same way: keep the block and test
+the code inside it. Before a `set /p`, set the variable to a safe default.
 
 ---

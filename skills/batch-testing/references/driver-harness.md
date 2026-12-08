@@ -428,6 +428,11 @@ rigs and a C# helper built by `Add-Type`, in a classic console and in Windows Te
   attach (measured on 5.1.26100, hidden classic console). Register the handler again after every
   attach, and send a Ctrl+C only when `GetConsoleProcessList` shows the test's own processes
   alone, since every process on the console gets it (pitfall 78).
+- **Prove that the runner delivers Ctrl+C before testing what the script does with it.** A runner
+  that ignores Ctrl+C, or started its child in a new process group, hands that to cmd and to
+  everything cmd starts: the key did nothing and no question came (pitfall 126). Run a control
+  case first, a batch with a long `ping` and nothing else, and require the `^C` and the
+  *Terminate batch job (Y/N)?* question. Where the question comes is pitfall 125.
 - **A real-pointer pass takes the user's mouse.** Run it only after the user agrees, for that
   occasion. Rehearse it with the pointer calls stubbed, and review its real-only branches, which a
   rehearsal never runs. Bring the window forward without clicking, click only inside it, and stop
